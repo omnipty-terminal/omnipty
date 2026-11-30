@@ -11,6 +11,8 @@ write for users: what changed and why it matters, not which files moved.
 
 ## [Unreleased]
 
+## [0.10.1] - 2026-11-30
+
 ### Fixed
 
 - **Braille and other fallback-font characters stay on the grid.** A
