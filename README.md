@@ -63,7 +63,8 @@ see [upgrading from Oxide](https://omnipty.com/docs/install/#from-oxide) for Hom
   the host, and a per-host accent can put a red border on production.
 - **Images inline.** kitty, iTerm2, and sixel graphics, living in the scrollback like text.
 - **Make it yours.** 25 themes that can follow the system's light and dark mode, rebindable
-  keys, and an optional powerline prompt that never touches your dotfiles.
+  keys, and an optional powerline prompt that never touches your dotfiles. Change it all in
+  a Settings window or in one commented TOML file; each keeps up with the other.
 
 ## Download
 

@@ -11,6 +11,37 @@ write for users: what changed and why it matters, not which files moved.
 
 ## [Unreleased]
 
+### Added
+
+- **A Settings window.** `cmd-,` (`ctrl-,` on Linux), or OmniPTY → Settings…,
+  now opens a window with a control for nearly every option: search them, try
+  a theme by pointing at it, and see a change in your terminal as you make it.
+  It edits `config.toml` one line at a time, so your comments and layout stay
+  as they are, and edits you make to the file by hand show up in the window.
+  A ↺ beside anything you've changed puts the default back. Custom colors, ssh
+  hosts, prompt segments, and key bindings are still edited in the file; the
+  window has buttons that open it there.
+- **Open Settings File.** What `cmd-,` used to do, opening `config.toml` in
+  your `$EDITOR`, is now in the command palette. It has no key of its own; to
+  put the old behaviour back, add `"cmd-," = "app::settings_file"` under
+  `[keymap]` (`"ctrl-,"` on Linux).
+
+### Fixed
+
+- **A symlinked config reloads live.** If `config.toml` was a link into a
+  dotfiles folder, saving the real file wasn't noticed until the next launch.
+- **The default config's `bell` and `copy_on_select` lines work when you
+  uncomment them.** They sat under `[markdown]`, where they're an error. New
+  config files have them at the top; in an existing one, move them above the
+  first `[section]`.
+- **Picking a theme keeps your notes.** The theme picker used to replace the
+  whole `[colors]` section, taking your comments and your dark and light
+  choices with it. It now changes just the theme. Individual color overrides
+  still go, since they would hide the theme you picked.
+- **An absurdly long duration in the config no longer crashes OmniPTY.** A
+  `min_duration` or `startup_timeout` too big to represent is now reported
+  like any other config error.
+
 ## [0.10.1] - 2026-11-30
 
 ### Fixed

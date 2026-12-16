@@ -28,6 +28,7 @@ use crate::navigator;
 use crate::notifications;
 use crate::palette::{self, PaletteItem};
 use crate::panes::{Axis, Direction, Node, NodePath};
+use crate::settings::write::{self, SettingValue};
 use crate::startup::{OnExit, StartupCommand};
 use crate::terminal::colors::{blend, translucent};
 use crate::terminal::commands::format_duration;
@@ -370,7 +371,7 @@ struct ConfirmState {
     return_focus: FocusTarget,
 }
 
-fn appearance_is_dark(appearance: gpui::WindowAppearance) -> bool {
+pub(crate) fn appearance_is_dark(appearance: gpui::WindowAppearance) -> bool {
     matches!(
         appearance,
         gpui::WindowAppearance::Dark | gpui::WindowAppearance::VibrantDark
@@ -660,15 +661,7 @@ fn single_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', r"'\''"))
 }
 
-/// Open a file in the user's editor, or hand it to the OS default text
-/// editor when no $EDITOR is set — a fresh Mac has no nvim, and "command
-/// not found: nvim" is a rough first impression.
-///
-/// Only the shell knows what $EDITOR is (a GUI-launched app does not inherit
-/// it), so the choice has to be made there. `shell` is the program that will
-/// run this: under fish, csh, or nushell the Bourne syntax below is a parse
-/// error, so it goes to /bin/sh instead. That costs a non-exported $EDITOR —
-/// worth it only where the direct form cannot run at all.
+#[cfg(test)]
 fn edit_file_command(path: &Path, shell: &str) -> String {
     editor_command(path, None, shell, None)
 }
@@ -715,7 +708,15 @@ fn editor_snippet(
     )
 }
 
-/// Open a file in the user's editor, optionally at a line and column.
+/// Open a file in the user's editor, optionally at a line and column, or
+/// hand it to the OS default text editor when no $EDITOR is set: a fresh Mac
+/// has no nvim, and "command not found: nvim" is a rough first impression.
+///
+/// Only the shell knows what $EDITOR is (a GUI-launched app does not inherit
+/// it), so the choice has to be made there. `shell` is the program that will
+/// run this: under fish, csh, or nushell the Bourne syntax below is a parse
+/// error, so it goes to /bin/sh instead. That costs a non-exported $EDITOR —
+/// worth it only where the direct form cannot run at all.
 fn editor_command(
     path: &Path,
     at: Option<(u32, Option<u32>)>,
@@ -2035,7 +2036,7 @@ impl OmniPTY {
             "Send crash reports to the OmniPTY developer? A report is the stack trace, \
              version and OS, never anything shown in or typed into a terminal. Yes \
              also sends a start and stop ping each launch, so crash rates mean \
-             something. Change your answer any time under [crash_reports] in the config."
+             something. Change your answer any time under Privacy in Settings."
                 .into(),
             false,
             true,
@@ -2047,13 +2048,18 @@ impl OmniPTY {
 
     fn answer_crash_reports(&mut self, id: usize, enabled: bool, cx: &mut Context<Self>) {
         self.dismiss_toast(id, cx);
-        match persist_crash_reports(enabled) {
-            Ok(()) if enabled => self.toast(
+        // The live reload then sees it: off stops a running copy at once, on
+        // waits for the next launch (see telemetry::init).
+        let answer = write::edit_config(|doc| {
+            write::write_key(doc, &["crash_reports", "enabled"], &SettingValue::Bool(enabled))
+        });
+        match answer {
+            Ok(_) if enabled => self.toast(
                 ToastKind::Info,
                 "thanks — crash reports start at the next launch".into(),
                 cx,
             ),
-            Ok(()) => {}
+            Ok(_) => {}
             Err(e) => self.toast(ToastKind::Error, e, cx),
         }
     }
@@ -3593,8 +3599,8 @@ impl OmniPTY {
         };
         let name = config::theme::PRESET_NAMES[picker.selected].to_string();
         // Update in-memory config first so the file-watcher reload no-ops.
-        // Committing a preset replaces the whole [colors] block — explicit
-        // overrides would silently defeat the theme switch otherwise. With
+        // Committing a preset drops the explicit overrides, which would
+        // silently defeat the theme switch otherwise. With
         // follow_system on, the pick is for the current appearance only:
         // set that variant and keep the rest of the block.
         let mut config = (*self.config).clone();
@@ -3609,12 +3615,14 @@ impl OmniPTY {
         } else {
             config.colors = ColorsConfig {
                 preset: Some(name.clone()),
+                preset_dark: config.colors.preset_dark,
+                preset_light: config.colors.preset_light,
                 ..Default::default()
             };
             None
         };
         self.config = Rc::new(config);
-        if let Err(e) = persist_preset(&name, variant) {
+        if let Err(e) = write::edit_config(|doc| write::set_preset(doc, &name, variant)) {
             self.sticky_toast(e);
         }
         self.preview_selected(cx);
@@ -3639,30 +3647,7 @@ impl OmniPTY {
             .take(end)
             .skip(picker.scroll)
         {
-            let preset_theme = Theme::from_config(&crate::config::schema::ColorsConfig {
-                preset: Some(name.to_string()),
-                ..Default::default()
-            });
             let is_selected = ix == picker.selected;
-            let mut swatches = div().flex().flex_row().gap(px(2.0)).items_center();
-            swatches = swatches.child(
-                div()
-                    .w(px(14.0))
-                    .h(px(14.0))
-                    .rounded_sm()
-                    .bg(preset_theme.background)
-                    .border_1()
-                    .border_color(preset_theme.ansi[8]),
-            );
-            for i in 1..7 {
-                swatches = swatches.child(
-                    div()
-                        .w(px(8.0))
-                        .h(px(14.0))
-                        .rounded_sm()
-                        .bg(preset_theme.ansi[i]),
-                );
-            }
             list = list.child(
                 div()
                     .id(ix)
@@ -3692,7 +3677,7 @@ impl OmniPTY {
                         }),
                     )
                     .child(div().flex_1().child(*name))
-                    .child(swatches),
+                    .child(theme_swatches(name)),
             );
         }
         list
@@ -6689,39 +6674,83 @@ fn highlighted_text(text: &str, highlights: &[usize], accent: gpui::Hsla) -> gpu
     gpui::StyledText::new(text.to_string()).with_highlights(ranges)
 }
 
-/// Rewrite the `[colors]` section of config.toml to just the chosen preset,
-/// preserving the rest of the file's comments and formatting. Explicit color
-/// keys are dropped deliberately — they override presets, so leaving them
-/// would make the newly chosen theme a no-op.
-///
-/// With `variant` (`preset_dark` / `preset_light`, when following the
-/// system appearance) only that key changes and the rest of the block —
-/// `follow_system`, the other variant, any overrides — is kept.
-fn persist_preset(name: &str, variant: Option<&str>) -> Result<(), String> {
-    let path = config::config_path();
-    let text = std::fs::read_to_string(&path).unwrap_or_default();
-    let mut doc = text
-        .parse::<toml_edit::DocumentMut>()
-        .map_err(|e| format!("couldn't edit config: {e}"))?;
-    match variant {
-        Some(key) => {
-            if !doc.contains_table("colors") {
-                doc["colors"] = toml_edit::Item::Table(toml_edit::Table::new());
-            }
-            doc["colors"][key] = toml_edit::value(name);
-        }
-        None => {
-            let mut colors = toml_edit::Table::new();
-            colors["preset"] = toml_edit::value(name);
-            doc["colors"] = toml_edit::Item::Table(colors);
-        }
-    }
-    std::fs::write(&path, doc.to_string()).map_err(|e| format!("couldn't write config: {e}"))
+/// A preset's background and its first colors, for the theme lists.
+pub(crate) fn theme_swatches(preset: &str) -> gpui::Div {
+    let theme = Theme::from_config(&ColorsConfig {
+        preset: Some(preset.to_string()),
+        ..Default::default()
+    });
+    div()
+        .flex()
+        .flex_row()
+        .gap(px(2.0))
+        .items_center()
+        .child(
+            div()
+                .w(px(14.0))
+                .h(px(14.0))
+                .rounded_sm()
+                .bg(theme.background)
+                .border_1()
+                .border_color(theme.ansi[8]),
+        )
+        .children((1..7).map(|i| {
+            div()
+                .w(px(8.0))
+                .h(px(14.0))
+                .rounded_sm()
+                .bg(theme.ansi[i])
+        }))
 }
 
-/// Write the answer to the crash-reports question into config.toml, keeping
-/// the rest of the file as it is. The live reload then sees it: off stops a
-/// running copy at once, on waits for the next launch (see telemetry::init).
+/// The open terminal windows; the Settings window isn't one.
+pub fn terminal_windows(cx: &gpui::App) -> Vec<gpui::WindowHandle<OmniPTY>> {
+    cx.windows()
+        .into_iter()
+        .filter_map(|w| w.downcast())
+        .collect()
+}
+
+/// Open config.toml in `$EDITOR`, in the frontmost terminal window. `table`
+/// is a header to open it at, like `[keymap]`, commented out or not.
+pub fn open_config_file(table: Option<&'static str>, cx: &mut gpui::App) {
+    // Deferred: this runs from an action or a click, and the window it came
+    // from can't be updated again until that's done.
+    cx.defer(move |cx| {
+        let path = config::config_path();
+        let line = table.and_then(|table| {
+            let text = std::fs::read_to_string(&path).ok()?;
+            let at = text
+                .lines()
+                .position(|l| l.trim_start_matches(['#', ' ']).starts_with(table))?;
+            Some((at as u32 + 1, None))
+        });
+        let front = cx.window_stack().unwrap_or_default().into_iter();
+        let front = front.chain(cx.active_window()).find_map(|w| w.downcast());
+        let front = front.or_else(|| terminal_windows(cx).into_iter().next());
+        let opened = front.is_some_and(|w: gpui::WindowHandle<OmniPTY>| {
+            w.update(cx, |this, window, cx| {
+                window.activate_window();
+                let at_line = this.config.editor.open_at_line.clone();
+                let command =
+                    editor_command(&path, line, &this.shell_program(), at_line.as_deref());
+                this.run_at_prompt(command, window, cx);
+            })
+            .is_ok()
+        });
+        // No terminal window, so no shell to know `$EDITOR`. Only macOS gets
+        // here: elsewhere the app quits with its last terminal.
+        if !opened
+            && let Err(e) = std::process::Command::new("open")
+                .arg("-t")
+                .arg(&path)
+                .spawn()
+        {
+            eprintln!("omnipty: couldn't open {}: {e}", path.display());
+        }
+    });
+}
+
 /// Copy the `scripts/omnipty-cli` shim to `/usr/local/bin/omnipty`, behind
 /// the macOS admin password prompt. `Ok(None)`: the user cancelled it.
 #[cfg(target_os = "macos")]
@@ -6759,19 +6788,6 @@ fn install_cli() -> Result<Option<&'static str>, String> {
 #[cfg(not(target_os = "macos"))]
 fn install_cli() -> Result<Option<&'static str>, String> {
     Ok(Some("the omnipty command is already on your PATH"))
-}
-
-fn persist_crash_reports(enabled: bool) -> Result<(), String> {
-    let path = config::config_path();
-    let text = std::fs::read_to_string(&path).unwrap_or_default();
-    let mut doc = text
-        .parse::<toml_edit::DocumentMut>()
-        .map_err(|e| format!("couldn't edit config: {e}"))?;
-    if !doc.contains_table("crash_reports") {
-        doc["crash_reports"] = toml_edit::Item::Table(toml_edit::Table::new());
-    }
-    doc["crash_reports"]["enabled"] = toml_edit::value(enabled);
-    std::fs::write(&path, doc.to_string()).map_err(|e| format!("couldn't write config: {e}"))
 }
 
 /// What GPUI is asked for. On macOS the blur isn't GPUI's to do: see
@@ -7189,10 +7205,6 @@ impl Render for OmniPTY {
                 let current = this.tab_bar_override.unwrap_or(this.config.tabs.enabled);
                 this.tab_bar_override = Some(!current);
                 cx.notify();
-            }))
-            .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
-                let command = edit_file_command(&config::config_path(), &this.shell_program());
-                this.run_at_prompt(command, window, cx);
             }))
             .on_action(cx.listener(|this, _: &SelectTheme, window, cx| {
                 this.open_theme_picker(window, cx);

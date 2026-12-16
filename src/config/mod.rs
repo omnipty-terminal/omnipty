@@ -1,7 +1,7 @@
 pub mod schema;
 pub mod theme;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use futures::channel::mpsc::UnboundedReceiver;
@@ -46,14 +46,21 @@ pub fn load() -> (Config, Option<String>) {
 
 /// Re-parse the config file, for live reload. `Err` carries a banner message.
 pub fn reload() -> Result<Config, String> {
+    match read()? {
+        (_, Some(warning)) => Err(warning),
+        (config, None) => Ok(config),
+    }
+}
+
+/// The config file as it stands. `Err` when it doesn't parse; a file that
+/// does can still carry a warning about a value that makes no sense.
+pub fn read() -> Result<(Config, Option<String>), String> {
     let path = config_path();
     let text = std::fs::read_to_string(&path).map_err(|e| format!("config unreadable: {e}"))?;
     let config = toml::from_str::<Config>(&text)
         .map_err(|e| format!("config error: {}", first_line(&e.to_string())))?;
-    if let Some(warning) = validate(&config) {
-        return Err(warning);
-    }
-    Ok(config)
+    let warning = validate(&config);
+    Ok((config, warning))
 }
 
 fn validate(config: &Config) -> Option<String> {
@@ -105,17 +112,31 @@ fn first_line(s: &str) -> String {
         .to_string()
 }
 
+pub type ConfigWatcher = Debouncer<notify::RecommendedWatcher, FileIdMap>;
+
 /// Watch the config file's parent directory (editors write-and-rename, so a
 /// direct file watch misses saves). Returns the watcher (keep it alive) and a
 /// receiver that fires on debounced changes to the config file itself.
-pub fn watch() -> Option<(
-    Debouncer<notify::RecommendedWatcher, FileIdMap>,
-    UnboundedReceiver<()>,
-)> {
-    let path = config_path();
-    let dir = path.parent()?.to_path_buf();
+pub fn watch() -> Option<(ConfigWatcher, UnboundedReceiver<()>)> {
+    watch_path(&config_path())
+}
+
+fn watch_path(path: &Path) -> Option<(ConfigWatcher, UnboundedReceiver<()>)> {
+    // A symlinked config (stow, chezmoi) changes where the link points, not
+    // in the directory that holds it, so both are watched.
+    let mut files = vec![path.to_path_buf()];
+    if path.is_symlink() {
+        files.extend(path.canonicalize());
+    }
+    let dirs: Vec<PathBuf> = files
+        .iter()
+        .filter_map(|f| Some(f.parent()?.to_path_buf()))
+        .collect();
+    let names: Vec<_> = files
+        .iter()
+        .filter_map(|f| Some(f.file_name()?.to_os_string()))
+        .collect();
     let (tx, rx) = futures::channel::mpsc::unbounded();
-    let file_name = path.file_name()?.to_os_string();
     let mut debouncer = new_debouncer(
         Duration::from_millis(200),
         None,
@@ -124,7 +145,8 @@ pub fn watch() -> Option<(
                 let relevant = events.iter().any(|e| {
                     e.paths
                         .iter()
-                        .any(|p| p.file_name() == Some(file_name.as_os_str()))
+                        .filter_map(|p| p.file_name())
+                        .any(|name| names.iter().any(|n| n == name))
                 });
                 if relevant {
                     tx.unbounded_send(()).ok();
@@ -133,10 +155,12 @@ pub fn watch() -> Option<(
         },
     )
     .ok()?;
-    debouncer
-        .watcher()
-        .watch(&dir, RecursiveMode::NonRecursive)
-        .ok()?;
+    for dir in &dirs {
+        debouncer
+            .watcher()
+            .watch(dir, RecursiveMode::NonRecursive)
+            .ok()?;
+    }
     Some((debouncer, rx))
 }
 
@@ -145,10 +169,15 @@ pub fn watch() -> Option<(
 /// `cmd-…` mention becomes its `LINUX` keymap equivalent so the comments
 /// don't describe keys that don't exist here.
 pub fn default_config_file() -> String {
+    respell_keys(DEFAULT_CONFIG_FILE)
+}
+
+/// Text that names keys in macOS terms, in this platform's.
+pub fn respell_keys(text: &str) -> String {
+    let mut text = text.to_string();
     if cfg!(target_os = "macos") {
-        return DEFAULT_CONFIG_FILE.to_string();
+        return text;
     }
-    let mut text = DEFAULT_CONFIG_FILE.to_string();
     for (mac, linux) in LINUX_KEY_SPELLINGS {
         text = text.replace(mac, linux);
     }
@@ -175,6 +204,7 @@ const DEFAULT_CONFIG_FILE: &str = r##"# OmniPTY configuration.
 # newly started sessions.
 
 #bell = "none"                # none | sound | visual
+#copy_on_select = false       # mouse selection copies to clipboard on release
 
 [font]
 family      = "JetBrainsMono Nerd Font Mono"
@@ -229,9 +259,6 @@ open_in = "tab"               # tab | split — where a file opens when the focu
 
 [markdown]
 preview_in = "tab"            # tab | split — where a markdown preview opens
-
-# bell = "none"               # none | sound | visual
-# copy_on_select = false      # mouse selection copies to clipboard on release
 
 [status_bar]
 enabled  = true               # native bar showing cwd + git branch/dirty
@@ -364,6 +391,31 @@ mod tests {
         assert!(crash_reports_answered("[crash_reports]\nenabled = true\n"));
         // A file that won't parse: don't pile a question onto the error banner.
         assert!(crash_reports_answered("[crash_reports\n"));
+    }
+
+    #[test]
+    fn a_symlinked_config_is_watched_where_it_really_lives() {
+        let dir = std::env::temp_dir().join(format!("omnipty-watch-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("dotfiles")).unwrap();
+        std::fs::create_dir_all(dir.join("config")).unwrap();
+        let real = dir.join("dotfiles/omnipty.toml");
+        let link = dir.join("config/config.toml");
+        std::fs::write(&real, "").unwrap();
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+
+        let (_watcher, mut rx) = watch_path(&link).unwrap();
+        let mut seen = false;
+        for i in 0..10 {
+            std::fs::write(&real, format!("# {i}")).unwrap();
+            std::thread::sleep(Duration::from_millis(500));
+            if rx.try_recv().is_ok() {
+                seen = true;
+                break;
+            }
+        }
+        let _ = std::fs::remove_dir_all(dir);
+        assert!(seen, "a change to the link's target went unnoticed");
     }
 
     #[test]

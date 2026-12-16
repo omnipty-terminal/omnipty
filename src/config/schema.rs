@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 /// Resolved configuration. Every field has a serde default so a three-line
 /// config file works; the `Default` impls below are the merge-over-defaults.
@@ -69,7 +69,7 @@ impl Default for ImagesConfig {
 
 /// Where something that needs a pane of its own opens: a new tab, or a
 /// split to the right of the focused pane.
-#[derive(Debug, Clone, Copy, Deserialize, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, Default, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum OpenIn {
     #[default]
@@ -147,7 +147,7 @@ impl Default for CursorConfig {
     }
 }
 
-#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum CursorStyleName {
     Block,
@@ -155,7 +155,7 @@ pub enum CursorStyleName {
     Underline,
 }
 
-#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum UnfocusedCursor {
     Hollow,
@@ -324,7 +324,9 @@ impl DurationText {
                 ));
             }
         };
-        Ok(Self(std::time::Duration::from_secs_f64(secs)))
+        std::time::Duration::try_from_secs_f64(secs)
+            .map(Self)
+            .map_err(|_| format!("duration \"{text}\" is too long"))
     }
 }
 
@@ -338,12 +340,11 @@ impl<'de> Deserialize<'de> for DurationText {
         }
         match Raw::deserialize(deserializer)? {
             Raw::Text(t) => DurationText::parse(&t).map_err(serde::de::Error::custom),
-            Raw::Number(n) if n.is_finite() && n >= 0.0 => {
-                Ok(DurationText(std::time::Duration::from_secs_f64(n)))
-            }
-            Raw::Number(_) => Err(serde::de::Error::custom(
-                "duration must be a non-negative number of seconds",
-            )),
+            Raw::Number(n) => std::time::Duration::try_from_secs_f64(n)
+                .map(DurationText)
+                .map_err(|_| {
+                    serde::de::Error::custom("duration must be a non-negative number of seconds")
+                }),
         }
     }
 }
@@ -464,7 +465,7 @@ impl Default for StatusBarConfig {
     }
 }
 
-#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum StatusBarTab {
     Number,
@@ -495,7 +496,7 @@ impl Default for TabsConfig {
 /// Closing a workspace's last tab either takes the workspace with it (and
 /// the window with the last workspace), or leaves the workspace with a
 /// fresh tab in the home directory.
-#[derive(Debug, Clone, Copy, Deserialize, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, Default, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum CloseLastTab {
     #[default]
@@ -503,7 +504,7 @@ pub enum CloseLastTab {
     NewTab,
 }
 
-#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum StatusBarPosition {
     Top,
@@ -586,7 +587,7 @@ impl<'de> Deserialize<'de> for FontFamily {
     }
 }
 
-#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum FontWeightName {
     Normal,
@@ -624,7 +625,7 @@ impl Default for WindowConfig {
 }
 
 /// Where a new tab or window starts.
-#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum NewTabDirectory {
     /// Inherit the current tab's working directory.
@@ -646,7 +647,7 @@ impl Default for Padding {
     }
 }
 
-#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum TitlebarMode {
     Native,
@@ -679,7 +680,7 @@ impl Default for ShellConfig {
     }
 }
 
-#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum OptionAsMeta {
     None,
@@ -880,7 +881,7 @@ pub enum CwdStyle {
     Basename,
 }
 
-#[derive(Debug, Clone, Copy, Deserialize, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, Default, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum BellMode {
     #[default]
@@ -1059,6 +1060,7 @@ mod duration_tests {
         assert!(DurationText::parse("soon").is_err());
         assert!(DurationText::parse("3 fortnights").is_err());
         assert!(DurationText::parse("-1s").is_err());
+        assert!(DurationText::parse("1e300h").is_err());
     }
 
     #[test]

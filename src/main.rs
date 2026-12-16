@@ -13,6 +13,7 @@ mod panes;
 mod paths;
 mod prompt;
 mod server;
+mod settings;
 mod startup;
 mod telemetry;
 mod terminal;
@@ -244,7 +245,8 @@ fn main() {
         // just a stray one under a tiling WM: closing the last window quits.
         if cfg!(target_os = "linux") {
             cx.on_window_closed(|cx| {
-                if cx.windows().is_empty() {
+                // The Settings window alone isn't a reason to stay.
+                if app::terminal_windows(cx).is_empty() {
                     cx.quit();
                 }
             })
@@ -296,13 +298,17 @@ fn main() {
         cx.on_action(|_: &About, cx| cx.open_url(WEBSITE_URL));
         // App-level fallback: with no windows open there is no element tree to
         // dispatch to, so the window-scoped handler cannot run. Without this,
-        // closing the last window strands the app with a dead File menu.
+        // closing the last window strands the app with a dead File menu. A
+        // terminal window handles the action itself and it stops there, so
+        // this only runs with no window, or the Settings window, in front.
         cx.on_action(|_: &NewWindow, cx| {
-            if cx.windows().is_empty() {
-                let (config, error) = config::load();
-                app::open_omnipty_window(config, error, None, None, cx);
-            }
+            let (config, error) = config::load();
+            app::open_omnipty_window(config, error, None, None, cx);
         });
+        // App-level rather than the window's, so both work from the menu bar
+        // with no window open.
+        cx.on_action(|_: &OpenSettings, cx| settings::open(cx));
+        cx.on_action(|_: &OpenSettingsFile, cx| app::open_config_file(None, cx));
         cx.on_action(|_: &OpenHelp, cx| cx.open_url(&format!("{WEBSITE_URL}/docs/")));
         cx.on_action(|_: &ReportIssue, cx| cx.open_url(&telemetry::issue_url()));
 
