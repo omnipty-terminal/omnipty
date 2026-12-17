@@ -30,6 +30,7 @@ write for users: what changed and why it matters, not which files moved.
 
 - **A symlinked config reloads live.** If `config.toml` was a link into a
   dotfiles folder, saving the real file wasn't noticed until the next launch.
+  Now it is, also when you move the file and link it back with OmniPTY open.
 - **The default config's `bell` and `copy_on_select` lines work when you
   uncomment them.** They sat under `[markdown]`, where they're an error. New
   config files have them at the top; in an existing one, move them above the

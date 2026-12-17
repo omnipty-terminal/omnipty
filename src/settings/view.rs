@@ -10,13 +10,13 @@ use futures::StreamExt as _;
 use gpui::prelude::FluentBuilder;
 use gpui::{
     Bounds, ClipboardItem, Context, Div, FocusHandle, InteractiveElement, IntoElement,
-    KeyDownEvent, MouseButton, ParentElement, Pixels, Render, ScrollHandle, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, UniformListScrollHandle, Window, div, point,
-    px,
+    KeyDownEvent, MouseButton, MouseExitEvent, ParentElement, Pixels, Render, ScrollHandle,
+    SharedString, StatefulInteractiveElement, Styled, Subscription, UniformListScrollHandle,
+    Window, canvas, div, point, px,
 };
 use toml_edit::DocumentMut;
 
-use super::controls::{border, button, dim};
+use super::controls::{KNOB, border, button, dim};
 use super::meta::{self, Control, FILE_ONLY, SETTINGS, Section};
 use super::write::{self, SettingValue};
 use crate::config::schema::ColorsConfig;
@@ -84,6 +84,16 @@ impl Edit {
     }
 }
 
+/// A slider being dragged.
+#[derive(Clone, Copy)]
+pub(super) struct Drag {
+    pub row: usize,
+    /// Where to. Saved on release.
+    pub value: f64,
+    /// How far from the knob's middle it was taken hold of.
+    grip: Pixels,
+}
+
 pub(super) struct Menu {
     pub row: usize,
     /// A fallback to add to the font list, rather than the value itself.
@@ -128,8 +138,7 @@ pub struct SettingsView {
     /// Counts keystrokes, so a pause can tell whether it was one.
     typed: usize,
     pub(super) menu: Option<Menu>,
-    /// A slider being dragged, and where to. Saved on release.
-    pub(super) drag: Option<(usize, f64)>,
+    pub(super) drag: Option<Drag>,
     pub(super) theme_preview: Option<&'static str>,
     /// Where sliders and menu buttons were last painted.
     pub(super) bounds: Rc<RefCell<HashMap<usize, Bounds<Pixels>>>>,
@@ -166,6 +175,8 @@ impl SettingsView {
             cx.observe_window_activation(window, |this, window, cx| {
                 if !window.is_window_active() {
                     this.save_typed(false, cx);
+                    this.theme_preview = None;
+                    cx.notify();
                 }
             }),
         ];
@@ -222,7 +233,7 @@ impl SettingsView {
             _watcher: watcher,
             _subscriptions: subscriptions,
         };
-        this.adopt(Config::default());
+        this.adopt(Config::default(), cx);
         this.reload(cx);
         this
     }
@@ -241,7 +252,7 @@ impl SettingsView {
                         Some(Field::Row(row)) => Some((row, self.value(row))),
                         _ => None,
                     };
-                    self.adopt(config);
+                    self.adopt(config, cx);
                     if let Some((row, old)) = row
                         && self.value(row) != old
                     {
@@ -259,15 +270,22 @@ impl SettingsView {
                 self.drag = None;
             }
         }
+        // A field that was in use while the file was broken or locked.
+        if self.edit.is_none() {
+            self.open_edit();
+        }
         cx.notify();
     }
 
-    fn adopt(&mut self, config: Config) {
+    fn adopt(&mut self, config: Config, cx: &mut Context<Self>) {
         // Terminal windows do this too, but there may not be one.
         if self.config.crash_reports.enabled && !config.crash_reports.enabled {
             crate::telemetry::disable();
         }
         let resolved = keymap::resolve(&config.keymap);
+        if self.config.keymap != config.keymap {
+            keymap::install(&resolved, cx);
+        }
         self.bindings = registry::all()
             .iter()
             .filter_map(|meta| {
@@ -295,7 +313,7 @@ impl SettingsView {
         match write::edit_config(change) {
             Ok(config) => {
                 self.save_error = None;
-                self.adopt(config);
+                self.adopt(config, cx);
             }
             Err(message) => self.save_error = Some(message),
         }
@@ -307,10 +325,10 @@ impl SettingsView {
     }
 
     pub(super) fn set(&mut self, row: usize, value: SettingValue, cx: &mut Context<Self>) {
-        if self.locked() || self.value(row) == value {
+        let setting = &SETTINGS[row];
+        if self.locked() || !setting.changes(&self.config, &value) {
             return;
         }
-        let setting = &SETTINGS[row];
         self.save(
             |doc| match (&setting.control, &value) {
                 (Control::Theme, SettingValue::Text(name)) => write::set_preset(doc, name, None),
@@ -340,10 +358,18 @@ impl SettingsView {
         }
         self.leave(cx);
         self.active = Some(Field::Row(row));
-        if SETTINGS[row].is_typed() && !self.locked() {
+        self.open_edit();
+        cx.notify();
+    }
+
+    /// Open the active row's text, if it's typed and can be.
+    fn open_edit(&mut self) {
+        if let Some(Field::Row(row)) = self.active
+            && SETTINGS[row].is_typed()
+            && !self.locked()
+        {
             self.edit = Some(Edit::new(self.edit_text(row)));
         }
-        cx.notify();
     }
 
     /// What a row's field starts out with.
@@ -711,19 +737,62 @@ impl SettingsView {
         }
     }
 
-    /// A slider's value with the pointer at `x`.
-    pub(super) fn drag_to(&mut self, row: usize, x: Pixels, cx: &mut Context<Self>) {
-        let bounds = self.bounds.borrow().get(&row).copied();
-        if let (Control::Slider { min, max }, Some(b)) = (SETTINGS[row].control, bounds) {
-            let along = f64::from((x - b.origin.x) / b.size.width).clamp(0.0, 1.0);
-            self.drag = Some((row, write::round(min + along * (max - min), 2)));
+    /// The button went down on a slider, at `x`. On its knob that only takes
+    /// hold; anywhere else the knob comes to the pointer.
+    pub(super) fn start_drag(&mut self, row: usize, x: Pixels, cx: &mut Context<Self>) {
+        self.enter(row, cx);
+        let (Some((knob, _)), SettingValue::Float(value)) =
+            (self.slider(row, px(0.0)), self.value(row))
+        else {
+            return;
+        };
+        if self.locked() {
+            return;
+        }
+        let on_knob = (x - knob).abs() <= px(KNOB / 2.0);
+        self.drag = Some(Drag {
+            row,
+            value,
+            grip: if on_knob { x - knob } else { px(0.0) },
+        });
+        if !on_knob {
+            self.drag_to(x, cx);
+        }
+        cx.notify();
+    }
+
+    fn drag_to(&mut self, x: Pixels, cx: &mut Context<Self>) {
+        if let Some(drag) = self.drag
+            && let Some((_, value)) = self.slider(drag.row, x - drag.grip)
+        {
+            self.drag = Some(Drag { value, ..drag });
             cx.notify();
         }
     }
 
-    fn end_drag(&mut self, cx: &mut Context<Self>) {
-        if let Some((row, value)) = self.drag.take() {
-            self.set(row, SettingValue::Float(value), cx);
+    /// Where the middle of a slider's knob is, and the value that would put
+    /// it at `x`. The knob stays inside the track, so it travels less than
+    /// the track's width.
+    fn slider(&self, row: usize, x: Pixels) -> Option<(Pixels, f64)> {
+        let track = *self.bounds.borrow().get(&row)?;
+        let (Control::Slider { min, max }, SettingValue::Float(value)) =
+            (SETTINGS[row].control, self.value(row))
+        else {
+            return None;
+        };
+        let start = track.origin.x + px(KNOB / 2.0);
+        let travel = track.size.width - px(KNOB);
+        let along = ((value - min) / (max - min)).clamp(0.0, 1.0) as f32;
+        let to = f64::from((x - start) / travel).clamp(0.0, 1.0);
+        Some((
+            start + travel * along,
+            write::round(min + to * (max - min), 2),
+        ))
+    }
+
+    pub(super) fn end_drag(&mut self, cx: &mut Context<Self>) {
+        if let Some(drag) = self.drag.take() {
+            self.set(drag.row, SettingValue::Float(drag.value), cx);
             cx.notify();
         }
     }
@@ -981,13 +1050,17 @@ impl SettingsView {
     }
 
     /// Over everything while a slider is dragged, so the pointer can leave it.
-    fn render_drag_overlay(&self, row: usize, cx: &Context<Self>) -> Div {
+    fn render_drag_overlay(&self, cx: &Context<Self>) -> Div {
         div()
             .absolute()
             .inset_0()
             .occlude()
-            .on_mouse_move(cx.listener(move |this, ev: &gpui::MouseMoveEvent, _, cx| {
-                this.drag_to(row, ev.position.x, cx);
+            .on_mouse_move(cx.listener(|this, ev: &gpui::MouseMoveEvent, _, cx| {
+                if ev.dragging() {
+                    this.drag_to(ev.position.x, cx);
+                } else {
+                    this.end_drag(cx);
+                }
             }))
             .on_mouse_up(
                 MouseButton::Left,
@@ -1046,6 +1119,30 @@ fn font_names(cx: &gpui::App) -> Vec<String> {
 
 impl Render for SettingsView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let lines = self.lines();
+        // A theme's card says when the pointer leaves it, but not once it's
+        // gone, nor when the pointer leaves by the window's edge.
+        let cards = |line: &Line| matches!(line, Line::Row(row) if SETTINGS[*row].control == Control::Theme);
+        if !lines.iter().any(cards) {
+            self.theme_preview = None;
+        }
+        let this = cx.weak_entity();
+        let pointer_left = canvas(
+            |_, _, _| {},
+            move |_, _, window, _| {
+                window.on_mouse_event(move |_: &MouseExitEvent, _, _, cx| {
+                    this.update(cx, |this, cx| {
+                        if this.theme_preview.take().is_some() {
+                            cx.notify();
+                        }
+                    })
+                    .ok();
+                });
+            },
+        )
+        .absolute()
+        .size_0();
+
         let theme = match self.theme_preview {
             Some(name) => Theme::from_config(&ColorsConfig {
                 preset: Some(name.to_string()),
@@ -1053,7 +1150,6 @@ impl Render for SettingsView {
             }),
             None => Theme::resolve(&self.config.colors, self.dark),
         };
-        let lines = self.lines();
         let body = div()
             .id("settings")
             .flex_1()
@@ -1110,9 +1206,10 @@ impl Render for SettingsView {
             .when(self.menu.is_some(), |d| {
                 d.child(self.render_menu(&theme, cx))
             })
-            .when_some(self.drag, |d, (row, _)| {
-                d.child(self.render_drag_overlay(row, cx))
+            .when(self.drag.is_some(), |d| {
+                d.child(self.render_drag_overlay(cx))
             })
+            .child(pointer_left)
     }
 }
 
@@ -1159,5 +1256,243 @@ mod tests {
         edit.overtaken("16.0".into());
         assert_eq!(edit.line.text, "21");
         assert_eq!(edit.before, None);
+    }
+
+    /// Gone with the test's thread.
+    struct TempDir(std::path::PathBuf);
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    thread_local! {
+        static DIR: RefCell<Option<TempDir>> = const { RefCell::new(None) };
+    }
+
+    /// The window, over a config file of the test's own.
+    fn open<'a>(
+        cx: &'a mut gpui::TestAppContext,
+        name: &str,
+        text: &str,
+    ) -> (gpui::Entity<SettingsView>, &'a mut gpui::VisualTestContext) {
+        let dir = std::env::temp_dir().join(format!("omnipty-view-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        std::fs::write(&path, text).unwrap();
+        crate::paths::TEST_CONFIG.set(Some(path));
+        DIR.set(Some(TempDir(dir)));
+        cx.add_window_view(SettingsView::new)
+    }
+
+    fn file() -> String {
+        std::fs::read_to_string(config::config_path()).unwrap()
+    }
+
+    /// Save the file by hand, and let the window hear of it.
+    fn write(view: &gpui::Entity<SettingsView>, cx: &mut gpui::VisualTestContext, text: &str) {
+        std::fs::write(config::config_path(), text).unwrap();
+        view.update(cx, |this, cx| this.reload(cx));
+    }
+
+    fn row(key: &str) -> usize {
+        let at = SETTINGS.iter().position(|s| s.path.join(".") == key);
+        at.unwrap()
+    }
+
+    fn text(view: &gpui::Entity<SettingsView>, cx: &mut gpui::VisualTestContext) -> Option<String> {
+        view.update(cx, |this, _| {
+            this.edit.as_ref().map(|e| e.line.text.clone())
+        })
+    }
+
+    #[gpui::test]
+    fn escape_undoes_what_a_pause_saved(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = open(cx, "escape", "[font]\nsize = 14\n");
+        view.update(cx, |this, cx| this.enter(row("font.size"), cx));
+        cx.simulate_keystrokes("4 0");
+        cx.executor().advance_clock(TYPING_PAUSE);
+        cx.run_until_parked();
+        assert_eq!(file(), "[font]\nsize = 40\n");
+        cx.simulate_keystrokes("escape");
+        assert_eq!(file(), "[font]\nsize = 14\n");
+    }
+
+    #[gpui::test]
+    fn a_pause_leaves_scrollback_alone(cx: &mut gpui::TestAppContext) {
+        let before = "[shell]\nscrollback = 10000\n";
+        let (view, cx) = open(cx, "scrollback", before);
+        view.update(cx, |this, cx| this.enter(row("shell.scrollback"), cx));
+        cx.simulate_keystrokes("5");
+        cx.executor().advance_clock(TYPING_PAUSE);
+        cx.run_until_parked();
+        assert_eq!(file(), before);
+        cx.simulate_keystrokes("0 0 0 0 enter");
+        assert_eq!(file(), "[shell]\nscrollback = 50000\n");
+    }
+
+    #[gpui::test]
+    fn quitting_saves_what_was_typed(cx: &mut gpui::TestAppContext) {
+        let app = cx.clone();
+        let (view, cx) = open(cx, "quit", "[shell]\nargs = [\"-l\"]\n");
+        view.update(cx, |this, cx| this.enter(row("shell.args"), cx));
+        cx.simulate_keystrokes("- i");
+        app.quit();
+        assert_eq!(file(), "[shell]\nargs = [\"-l\", \"-i\"]\n");
+    }
+
+    #[gpui::test]
+    fn a_field_works_again_once_the_file_does(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = open(cx, "broken", "[font]\nsize = 14\n");
+        view.update(cx, |this, cx| this.enter(row("font.size"), cx));
+        write(&view, cx, "[font\nsize = 14\n");
+        assert_eq!(text(&view, cx), None);
+        write(&view, cx, "[font]\nsize = 18\n");
+        assert_eq!(text(&view, cx).as_deref(), Some("18.0"));
+        write(&view, cx, "[font]\nsize = 20\n");
+        assert_eq!(text(&view, cx).as_deref(), Some("20.0"), "an idle field");
+    }
+
+    #[gpui::test]
+    fn the_current_theme_can_be_picked_to_drop_overrides(cx: &mut gpui::TestAppContext) {
+        let text = "[colors]\npreset = \"nord\"\nbackground = \"#000011\"\n";
+        let (view, cx) = open(cx, "theme", text);
+        view.update(cx, |this, cx| {
+            this.set(row("colors.preset"), SettingValue::Text("nord".into()), cx);
+        });
+        assert_eq!(file(), "[colors]\npreset = \"nord\"\n");
+    }
+
+    #[gpui::test]
+    fn a_theme_preview_ends_with_its_card_and_with_the_pointer(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = open(cx, "preview", "");
+        let preview = |cx: &mut gpui::VisualTestContext| {
+            view.update(cx, |this, cx| {
+                this.theme_preview = Some("dracula");
+                cx.notify();
+            });
+            cx.run_until_parked();
+        };
+        preview(cx);
+        assert!(view.update(cx, |this, _| this.theme_preview.is_some()));
+        cx.simulate_event(MouseExitEvent::default());
+        assert!(view.update(cx, |this, _| this.theme_preview.is_none()));
+
+        preview(cx);
+        view.update(cx, |this, cx| this.enter_search(cx));
+        cx.simulate_keystrokes("s c r o l l");
+        assert!(view.update(cx, |this, _| this.theme_preview.is_none()));
+    }
+
+    #[gpui::test]
+    fn a_new_key_works_without_a_terminal_window(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = open(cx, "keymap", "");
+        let bound = |cx: &mut gpui::VisualTestContext| {
+            let keymap = cx.update(|_, cx| cx.key_bindings());
+            let key = gpui::Keystroke::parse("ctrl-alt-j").unwrap();
+            let keymap = keymap.borrow();
+            keymap
+                .bindings()
+                .any(|b| b.match_keystrokes(std::slice::from_ref(&key)) == Some(false))
+        };
+        assert!(!bound(cx));
+        write(&view, cx, "[keymap]\n\"ctrl-alt-j\" = \"app::palette\"\n");
+        assert!(bound(cx));
+    }
+
+    /// The opacity slider, alone on screen, and the middle of its knob.
+    fn slider<'a>(
+        cx: &'a mut gpui::TestAppContext,
+        name: &str,
+        opacity: f64,
+    ) -> (
+        gpui::Entity<SettingsView>,
+        gpui::Point<Pixels>,
+        &'a mut gpui::VisualTestContext,
+    ) {
+        let (view, cx) = open(cx, name, &format!("[window]\nopacity = {opacity:?}\n"));
+        view.update(cx, |this, cx| {
+            this.search = LineEdit::new("window.opacity".into());
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let knob = view.update(cx, |this, _| {
+            let row = row("window.opacity");
+            let track = this.bounds.borrow()[&row];
+            let (x, _) = this.slider(row, px(0.0)).unwrap();
+            point(x, track.center().y)
+        });
+        (view, knob, cx)
+    }
+
+    fn down(at: gpui::Point<Pixels>) -> gpui::MouseDownEvent {
+        gpui::MouseDownEvent {
+            position: at,
+            button: MouseButton::Left,
+            click_count: 1,
+            ..Default::default()
+        }
+    }
+
+    fn up(at: gpui::Point<Pixels>) -> gpui::MouseUpEvent {
+        gpui::MouseUpEvent {
+            position: at,
+            button: MouseButton::Left,
+            click_count: 1,
+            ..Default::default()
+        }
+    }
+
+    fn moved(at: gpui::Point<Pixels>, button: Option<MouseButton>) -> gpui::MouseMoveEvent {
+        gpui::MouseMoveEvent {
+            position: at,
+            pressed_button: button,
+            ..Default::default()
+        }
+    }
+
+    #[gpui::test]
+    fn a_click_on_a_sliders_knob_changes_nothing(cx: &mut gpui::TestAppContext) {
+        let (view, knob, cx) = slider(cx, "knob", 1.0);
+        let before = file();
+        for off in [-6.0, 0.0, 6.0] {
+            let at = point(knob.x + px(off), knob.y);
+            cx.simulate_event(down(at));
+            assert!(view.update(cx, |this, _| this.drag.is_some()));
+            cx.simulate_event(up(at));
+            assert_eq!(file(), before, "{off} from the middle");
+        }
+        // Taken hold of off its middle, it still doesn't jump.
+        let at = point(knob.x - px(6.0), knob.y);
+        cx.simulate_event(down(at));
+        cx.simulate_event(moved(at, Some(MouseButton::Left)));
+        assert!(view.update(cx, |this, _| this.drag.unwrap().value == 1.0));
+        let left = point(px(0.0), knob.y);
+        cx.simulate_event(moved(left, Some(MouseButton::Left)));
+        cx.simulate_event(up(left));
+        assert_eq!(file(), "[window]\nopacity = 0.0\n");
+    }
+
+    #[gpui::test]
+    fn a_click_within_one_frame_lets_go_of_the_slider(cx: &mut gpui::TestAppContext) {
+        let (view, knob, cx) = slider(cx, "quick", 1.0);
+        let at = point(knob.x - px(60.0), knob.y);
+        // Down, and no frame since: nothing has asked for one.
+        view.update(cx, |this, _| {
+            this.drag = Some(Drag {
+                row: row("window.opacity"),
+                value: 0.5,
+                grip: px(0.0),
+            });
+        });
+        cx.simulate_event(up(at));
+        assert!(view.update(cx, |this, _| this.drag.is_none()));
+        assert_eq!(file(), "[window]\nopacity = 0.5\n", "the click counts");
+
+        // And a release that never arrives, outside the window say.
+        cx.simulate_event(down(at));
+        assert!(view.update(cx, |this, _| this.drag.is_some()));
+        cx.simulate_event(moved(at, None));
+        assert!(view.update(cx, |this, _| this.drag.is_none()));
     }
 }

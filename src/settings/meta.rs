@@ -8,7 +8,7 @@ use std::time::Duration;
 use serde::Serialize;
 
 use super::write::{SettingValue, round};
-use crate::config::schema::DurationText;
+use crate::config::schema::{ColorsConfig, DurationText};
 use crate::config::theme::PRESET_NAMES;
 use crate::config::{Config, Theme};
 use crate::palette::fuzzy_match;
@@ -126,6 +126,13 @@ pub struct Setting {
 impl Setting {
     pub fn default(&self) -> SettingValue {
         (self.get)(&Config::default())
+    }
+
+    /// Whether writing `value` would do anything. Picking the theme already in
+    /// use does when there are colors set over it: that takes them out.
+    pub fn changes(&self, config: &Config, value: &SettingValue) -> bool {
+        (self.get)(config) != *value
+            || (self.control == Control::Theme && has_overrides(&config.colors))
     }
 
     /// The heading the row goes under.
@@ -545,6 +552,18 @@ pub static SETTINGS: &[Setting] = &[
         Toggle, |c| Bool(c.crash_reports.enabled)).applies(NextLaunch),
 ];
 
+/// Whether colors are set one by one, over the theme.
+pub fn has_overrides(colors: &ColorsConfig) -> bool {
+    *colors
+        != ColorsConfig {
+            preset: colors.preset.clone(),
+            preset_dark: colors.preset_dark.clone(),
+            preset_light: colors.preset_light.clone(),
+            follow_system: colors.follow_system,
+            ..Default::default()
+        }
+}
+
 /// Whether every word of `query` is somewhere in `text`.
 pub fn mentions(text: &str, query: &str) -> bool {
     let text = text.to_lowercase();
@@ -820,6 +839,19 @@ mod tests {
             Ok(Some(SettingValue::Int(1_000_000))),
             "from inside the range, its end still holds"
         );
+    }
+
+    #[test]
+    fn picking_the_current_theme_matters_only_under_overrides() {
+        let theme = setting("colors.preset");
+        let nord = Text("nord".into());
+        let config = |text| toml::from_str::<Config>(text).unwrap();
+        let plain = config("[colors]\npreset = \"nord\"\npreset_dark = \"lumon\"");
+        assert!(!theme.changes(&plain, &nord));
+        assert!(theme.changes(&plain, &Text("dracula".into())));
+        let over = config("[colors]\npreset = \"nord\"\nbackground = \"#000011\"");
+        assert!(theme.changes(&over, &nord));
+        assert!(!setting("bell").changes(&over, &Text("none".into())));
     }
 
     #[test]

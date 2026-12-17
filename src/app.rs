@@ -287,12 +287,7 @@ pub struct OmniPTY {
     /// focus — after `new` has already asked. The first modifier event
     /// inside `SHIFT_AT_LAUNCH_WINDOW` stands in for "was shift held".
     opened_at: Instant,
-    _config_watcher: Option<
-        notify_debouncer_full::Debouncer<
-            notify::RecommendedWatcher,
-            notify_debouncer_full::FileIdMap,
-        >,
-    >,
+    _config_watcher: Option<config::ConfigWatcher>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -1985,16 +1980,11 @@ impl OmniPTY {
         self.apply_theme(theme, cx);
     }
 
-    /// Re-resolve the keymap and swap it in live. GPUI's keymap is
-    /// app-global, so this also refreshes the menu bar's key equivalents.
-    /// Returns a banner describing any entries that were skipped.
+    /// Re-resolve the keymap and swap it in live. Returns a banner describing
+    /// any entries that were skipped.
     fn rebind_keys(&mut self, cx: &mut Context<Self>) -> Option<String> {
         let resolved = Rc::new(keymap::resolve(&self.config.keymap));
-        cx.clear_key_bindings();
-        cx.bind_keys(resolved.bindings());
-        if cfg!(target_os = "macos") {
-            cx.set_menus(crate::menus());
-        }
+        keymap::install(&resolved, cx);
         let banner = resolved.error_banner();
         self.keymap = resolved;
         banner

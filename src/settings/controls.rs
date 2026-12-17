@@ -7,17 +7,18 @@ use gpui::{
     div, point, px, relative, uniform_list,
 };
 
-use super::meta::{Control, SETTINGS};
+use super::meta::{Control, SETTINGS, has_overrides};
 use super::view::{Field, SettingsView};
 use super::write::SettingValue;
 use crate::app::theme_swatches;
 use crate::config::Theme;
-use crate::config::schema::ColorsConfig;
 use crate::config::theme::PRESET_NAMES;
 use crate::line_edit;
 use crate::terminal::colors::blend;
 
 const FIELD_WIDTH: f32 = 230.0;
+/// Across a slider's knob.
+pub(super) const KNOB: f32 = 14.0;
 const MENU_ROW: f32 = 26.0;
 /// Menus longer than this scroll, and can be filtered by typing.
 const MENU_ROWS: usize = 12;
@@ -230,7 +231,7 @@ impl SettingsView {
         cx: &Context<Self>,
     ) -> AnyElement {
         let value = match (self.drag, self.value(row)) {
-            (Some((dragged, value)), _) if dragged == row => value,
+            (Some(drag), _) if drag.row == row => drag.value,
             (_, SettingValue::Float(value)) => value,
             _ => min,
         };
@@ -266,20 +267,27 @@ impl SettingsView {
                             .left(relative(along))
                             // Inside the track even at the ends, where
                             // half a knob couldn't be grabbed.
-                            .ml(px(-14.0 * along))
+                            .ml(px(-KNOB * along))
                             .top(px(2.0))
-                            .size(px(14.0))
+                            .size(px(KNOB))
                             .rounded_full()
                             .bg(theme.foreground),
                     )
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
-                            this.enter(row, cx);
-                            if !this.locked() {
-                                this.drag_to(row, ev.position.x, cx);
-                            }
+                            this.start_drag(row, ev.position.x, cx);
                         }),
+                    )
+                    // A click can be over before the overlay that follows
+                    // the drag is there to see it end.
+                    .on_mouse_up(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| this.end_drag(cx)),
+                    )
+                    .on_mouse_up_out(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| this.end_drag(cx)),
                     ),
             )
             .child(div().flex_none().child(format!("{value:.2}")))
@@ -288,15 +296,7 @@ impl SettingsView {
 
     fn render_themes(&self, row: usize, theme: &Theme, cx: &Context<Self>) -> AnyElement {
         let current = SETTINGS[row].show(&self.value(row));
-        let colors = &self.config.colors;
-        let overridden = *colors
-            != ColorsConfig {
-                preset: colors.preset.clone(),
-                preset_dark: colors.preset_dark.clone(),
-                preset_light: colors.preset_light.clone(),
-                follow_system: colors.follow_system,
-                ..Default::default()
-            };
+        let overridden = has_overrides(&self.config.colors);
         let cards = PRESET_NAMES.iter().enumerate().map(|(ix, name)| {
             div()
                 .id(("theme", ix))

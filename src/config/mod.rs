@@ -2,6 +2,7 @@ pub mod schema;
 pub mod theme;
 
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use futures::channel::mpsc::UnboundedReceiver;
@@ -112,7 +113,9 @@ fn first_line(s: &str) -> String {
         .to_string()
 }
 
-pub type ConfigWatcher = Debouncer<notify::RecommendedWatcher, FileIdMap>;
+/// Watches for as long as it's kept.
+pub struct ConfigWatcher(#[expect(dead_code)] Arc<Mutex<Option<FileWatcher>>>);
+type FileWatcher = Debouncer<notify::RecommendedWatcher, FileIdMap>;
 
 /// Watch the config file's parent directory (editors write-and-rename, so a
 /// direct file watch misses saves). Returns the watcher (keep it alive) and a
@@ -124,34 +127,52 @@ pub fn watch() -> Option<(ConfigWatcher, UnboundedReceiver<()>)> {
 fn watch_path(path: &Path) -> Option<(ConfigWatcher, UnboundedReceiver<()>)> {
     // A symlinked config (stow, chezmoi) changes where the link points, not
     // in the directory that holds it, so both are watched.
-    let mut files = vec![path.to_path_buf()];
-    if path.is_symlink() {
-        files.extend(path.canonicalize());
+    let real = |path: &Path| match path.is_symlink() {
+        true => path.canonicalize().unwrap_or_else(|_| path.to_path_buf()),
+        false => path.to_path_buf(),
+    };
+    let link = path.to_path_buf();
+    let mut target = real(&link);
+    let mut dirs = vec![link.parent()?.to_path_buf()];
+    let target_dir = target.parent()?.to_path_buf();
+    if !dirs.contains(&target_dir) {
+        dirs.push(target_dir);
     }
-    let dirs: Vec<PathBuf> = files
-        .iter()
-        .filter_map(|f| Some(f.parent()?.to_path_buf()))
-        .collect();
-    let names: Vec<_> = files
-        .iter()
-        .filter_map(|f| Some(f.file_name()?.to_os_string()))
-        .collect();
+
+    // The callback adds to what's watched, so it needs the watcher it's
+    // given to. Weakly: it mustn't keep that alive.
+    let watcher = Arc::new(Mutex::new(None::<FileWatcher>));
+    let this = Arc::downgrade(&watcher);
+    let mut watched = dirs.clone();
     let (tx, rx) = futures::channel::mpsc::unbounded();
     let mut debouncer = new_debouncer(
         Duration::from_millis(200),
         None,
         move |result: Result<Vec<DebouncedEvent>, Vec<notify::Error>>| {
-            if let Ok(events) = result {
-                let relevant = events.iter().any(|e| {
-                    e.paths
-                        .iter()
-                        .filter_map(|p| p.file_name())
-                        .any(|name| names.iter().any(|n| n == name))
-                });
-                if relevant {
-                    tx.unbounded_send(()).ok();
-                }
+            let Ok(events) = result else { return };
+            let about = |file: &Path| {
+                let mut paths = events.iter().flat_map(|e| &e.paths);
+                paths.any(|p| p.file_name() == file.file_name())
+            };
+            if !about(&link) && !about(&target) {
+                return;
             }
+            // The file may have become a link, or the link moved. Directories
+            // it has left stay watched: there are few, and what happens in
+            // them is told apart by name.
+            target = real(&link);
+            if let Some(dir) = target.parent()
+                && !watched.iter().any(|d| d == dir)
+                && let Some(watcher) = this.upgrade()
+                && let Some(debouncer) = &mut *watcher.lock().unwrap()
+                && debouncer
+                    .watcher()
+                    .watch(dir, RecursiveMode::NonRecursive)
+                    .is_ok()
+            {
+                watched.push(dir.to_path_buf());
+            }
+            tx.unbounded_send(()).ok();
         },
     )
     .ok()?;
@@ -161,7 +182,8 @@ fn watch_path(path: &Path) -> Option<(ConfigWatcher, UnboundedReceiver<()>)> {
             .watch(dir, RecursiveMode::NonRecursive)
             .ok()?;
     }
-    Some((debouncer, rx))
+    *watcher.lock().unwrap() = Some(debouncer);
+    Some((ConfigWatcher(watcher), rx))
 }
 
 /// The generated config, with the key names in its comments spelled for
@@ -416,6 +438,38 @@ mod tests {
         }
         let _ = std::fs::remove_dir_all(dir);
         assert!(seen, "a change to the link's target went unnoticed");
+    }
+
+    /// Moving the file into a dotfiles folder and linking it back, with the
+    /// app running.
+    #[test]
+    fn a_config_that_becomes_a_symlink_is_still_watched() {
+        let dir = std::env::temp_dir().join(format!("omnipty-relink-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("dotfiles")).unwrap();
+        std::fs::create_dir_all(dir.join("config")).unwrap();
+        let real = dir.join("dotfiles/omnipty.toml");
+        let link = dir.join("config/config.toml");
+        std::fs::write(&link, "").unwrap();
+
+        let (_watcher, mut rx) = watch_path(&link).unwrap();
+        std::fs::rename(&link, &real).unwrap();
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        // Until the link itself has been noticed and gone quiet.
+        std::thread::sleep(Duration::from_millis(1500));
+        while rx.try_recv().is_ok() {}
+
+        let mut seen = false;
+        for i in 0..10 {
+            std::fs::write(&real, format!("# {i}")).unwrap();
+            std::thread::sleep(Duration::from_millis(500));
+            if rx.try_recv().is_ok() {
+                seen = true;
+                break;
+            }
+        }
+        let _ = std::fs::remove_dir_all(dir);
+        assert!(seen, "a change to the new target went unnoticed");
     }
 
     /// On Linux this would otherwise have the Settings window reload forever:

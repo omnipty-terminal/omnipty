@@ -21,9 +21,19 @@ fn home() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("/"))
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Stands in for the user's own config. Per thread, as tests are.
+    pub static TEST_CONFIG: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+}
+
 /// `~/.config/omnipty/config.toml`, or the `OMNIPTY_CONFIG` override
 /// (`OXIDE_CONFIG` still works).
 pub fn config_path() -> PathBuf {
+    #[cfg(test)]
+    if let Some(path) = TEST_CONFIG.with_borrow(Clone::clone) {
+        return path;
+    }
     if let Some(p) = std::env::var_os("OMNIPTY_CONFIG").or_else(|| std::env::var_os("OXIDE_CONFIG")) {
         return PathBuf::from(p);
     }

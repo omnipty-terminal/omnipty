@@ -183,6 +183,14 @@ pub fn writable(path: &Path) -> bool {
 /// half a config. Symlinks are followed first: renaming over the link itself
 /// would swap a dotfiles setup's link for a plain file.
 pub fn save(path: &Path, text: &str) -> io::Result<()> {
+    save_by(path, text, |from, to| std::fs::rename(from, to))
+}
+
+fn save_by(
+    path: &Path,
+    text: &str,
+    rename: impl Fn(&Path, &Path) -> io::Result<()>,
+) -> io::Result<()> {
     let target = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     if !writable(&target) {
         return Err(io::Error::new(
@@ -198,11 +206,17 @@ pub fn save(path: &Path, text: &str) -> io::Result<()> {
         if let Ok(meta) = std::fs::metadata(&target) {
             std::fs::set_permissions(&temp, meta.permissions())?;
         }
-        std::fs::rename(&temp, &target)
+        rename(&temp, &target)
     });
     match written {
         // A writable file in a directory that isn't: in place is all there is.
         Err(e) if e.kind() == io::ErrorKind::PermissionDenied && !temp.exists() => {
+            std::fs::write(&target, text)
+        }
+        // The file is a mount of its own (a container's, say), and nothing
+        // can be renamed over one of those.
+        Err(e) if e.kind() == io::ErrorKind::ResourceBusy => {
+            let _ = std::fs::remove_file(&temp);
             std::fs::write(&target, text)
         }
         Err(e) => {
@@ -509,6 +523,22 @@ mod tests {
         set_preset(&mut doc, "white", Some("preset_light")).unwrap();
         assert!(doc.to_string().contains("background = \"#000011\""));
         assert!(doc.to_string().contains("preset_light = \"white\""));
+    }
+
+    #[test]
+    fn save_writes_in_place_over_a_mount_point() {
+        let dir = std::env::temp_dir().join(format!("omnipty-mount-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        std::fs::write(&path, "a = 1").unwrap();
+        save_by(&path, "a = 2", |_, _| {
+            Err(io::ErrorKind::ResourceBusy.into())
+        })
+        .unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "a = 2");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "left its temp");
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
