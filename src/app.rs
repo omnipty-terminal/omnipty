@@ -6834,6 +6834,14 @@ fn set_window_blur(window: &Window, on: bool) {
     }
 }
 
+/// Terminal windows follow changes to `[keymap]`. With none open, nobody has:
+/// the first one to open again has to catch up.
+fn catch_up_keymap(config: &Config, cx: &mut gpui::App) {
+    if terminal_windows(cx).is_empty() {
+        keymap::install(&keymap::resolve(&config.keymap), cx);
+    }
+}
+
 /// Open an OmniPTY window: shared by startup and the NewWindow action.
 /// `command` is the `-e` program for the first pane, only ever set for the
 /// window a launch opens; windows made from inside the app get a shell.
@@ -6849,6 +6857,7 @@ pub fn open_omnipty_window(
     command: Option<Vec<String>>,
     cx: &mut gpui::App,
 ) {
+    catch_up_keymap(&config, cx);
     let restore = command.is_none();
     let window_background = window_background(config.window.opacity < 1.0, config.window.blur);
 
@@ -7911,5 +7920,34 @@ mod edit_command_tests {
                 "{delegated} cannot parse the snippet and must go through /bin/sh"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod keymap_tests {
+    use super::*;
+
+    #[gpui::test]
+    fn the_first_window_to_open_again_brings_its_keys(cx: &mut gpui::TestAppContext) {
+        let config = |text| toml::from_str::<Config>(text).unwrap();
+        let bound = |cx: &gpui::App, keys: &str| {
+            let key = gpui::Keystroke::parse(keys).unwrap();
+            let keymap = cx.key_bindings();
+            let keymap = keymap.borrow();
+            keymap
+                .bindings()
+                .any(|b| b.match_keystrokes(std::slice::from_ref(&key)) == Some(false))
+        };
+        cx.update(|cx| {
+            let before = config("[keymap]\n\"ctrl-alt-j\" = \"app::palette\"");
+            keymap::install(&keymap::resolve(&before.keymap), cx);
+            assert!(bound(cx, "ctrl-alt-j"));
+
+            // Edited while no window was open.
+            let after = config("[keymap]\n\"ctrl-alt-k\" = \"app::palette\"");
+            catch_up_keymap(&after, cx);
+            assert!(bound(cx, "ctrl-alt-k"));
+            assert!(!bound(cx, "ctrl-alt-j"), "the old key is let go");
+        });
     }
 }

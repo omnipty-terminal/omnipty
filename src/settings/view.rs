@@ -1216,6 +1216,7 @@ impl Render for SettingsView {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::paths::TempDir;
 
     fn typed(edit: &mut Edit, text: &str) {
         edit.line.select_all();
@@ -1258,14 +1259,8 @@ mod tests {
         assert_eq!(edit.before, None);
     }
 
-    /// Gone with the test's thread.
-    struct TempDir(std::path::PathBuf);
-    impl Drop for TempDir {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
     thread_local! {
+        /// Gone with the test's thread.
         static DIR: RefCell<Option<TempDir>> = const { RefCell::new(None) };
     }
 
@@ -1275,13 +1270,11 @@ mod tests {
         name: &str,
         text: &str,
     ) -> (gpui::Entity<SettingsView>, &'a mut gpui::VisualTestContext) {
-        let dir = std::env::temp_dir().join(format!("omnipty-view-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("config.toml");
+        let dir = TempDir::new(&format!("view-{name}"));
+        let path = dir.0.join("config.toml");
         std::fs::write(&path, text).unwrap();
         crate::paths::TEST_CONFIG.set(Some(path));
-        DIR.set(Some(TempDir(dir)));
+        DIR.set(Some(dir));
         cx.add_window_view(SettingsView::new)
     }
 

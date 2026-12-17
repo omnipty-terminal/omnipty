@@ -39,6 +39,15 @@ write for users: what changed and why it matters, not which files moved.
   whole `[colors]` section, taking your comments and your dark and light
   choices with it. It now changes just the theme. Individual color overrides
   still go, since they would hide the theme you picked.
+- **Key changes made with no window open take effect.** On macOS, editing
+  `[keymap]` after closing the last window did nothing until you restarted
+  OmniPTY. The next window you open now picks the new keys up.
+- **zsh keeps its history in the usual place on macOS.** Commands you ran in
+  OmniPTY were saved to a file of its own, so other terminals didn't know them
+  and OmniPTY didn't know theirs. They now go to `~/.zsh_history`, or wherever
+  your `.zshrc` says, and the first shell you open adds the ones saved so far.
+  Copies from before the merge are in `~/.cache/omnipty/zdotdir`, as
+  `zsh_history.before` (yours) and `zsh_history.merged` (OmniPTY's).
 - **An absurdly long duration in the config no longer crashes OmniPTY.** A
   `min_duration` or `startup_timeout` too big to represent is now reported
   like any other config error.
