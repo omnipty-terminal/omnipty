@@ -11,6 +11,8 @@ write for users: what changed and why it matters, not which files moved.
 
 ## [Unreleased]
 
+## [0.10.2] - 2026-12-17
+
 ### Fixed
 
 - **Typing `å` no longer crashes OmniPTY on Linux under X11.** With an input
