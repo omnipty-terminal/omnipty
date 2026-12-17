@@ -147,6 +147,27 @@ pub(crate) fn menus() -> Vec<Menu> {
     ]
 }
 
+/// Run `start` with `XMODIFIERS` blank, so GPUI's X11 client doesn't connect
+/// to an input method. OmniPTY has no input handler for one to deliver text
+/// to, so what it commits is lost, and GPUI's XIM client panics on text it
+/// can't decode ("å" arrives as Latin-1). Without it, keys come straight from
+/// the keyboard layout. Put back afterwards for the programs we launch.
+// ponytail: drop this once OmniPTY has an input handler (real IME support)
+// and the XIM client can decode more than UTF-8.
+fn without_xim<T>(start: impl FnOnce() -> T) -> T {
+    const VAR: &str = "XMODIFIERS";
+    let Some(value) = std::env::var_os(VAR) else {
+        return start();
+    };
+    // SAFETY: other threads (Sentry's) may be reading the environment. Both
+    // calls replace a variable that exists, never add or remove one, so glibc
+    // swaps one pointer, leaves `environ` where it is, and frees nothing.
+    unsafe { std::env::set_var(VAR, "") };
+    let out = start();
+    unsafe { std::env::set_var(VAR, value) };
+    out
+}
+
 fn main() {
     // Plain CLI queries and bad arguments: answer without touching the
     // display or any state.
@@ -206,7 +227,7 @@ fn main() {
 
     // Closing the last window leaves OmniPTY running, the way most macOS apps
     // behave; clicking the Dock icon brings a fresh window back. cmd-q quits.
-    let app = Application::new();
+    let app = without_xim(Application::new);
     // AppKit only delivers this when the app has no open windows, so there is
     // nothing further to check — a closed handle can linger in cx.windows().
     app.on_reopen(|cx| {
@@ -240,16 +261,10 @@ fn main() {
         // OmniPTY is frontmost.
         notifications::init();
 
-        // Linux has no Dock to reopen from, and a windowless process is
-        // just a stray one under a tiling WM: closing the last window quits.
-        if cfg!(target_os = "linux") {
-            cx.on_window_closed(|cx| {
-                if cx.windows().is_empty() {
-                    cx.quit();
-                }
-            })
-            .detach();
-        }
+        // On Linux, closing the last window quits, and GPUI does that itself.
+        // Don't call `cx.quit()` from `on_window_closed`: on X11 the window
+        // manager's close runs that with GPUI's client state borrowed, and
+        // quitting borrows it again, which panics.
 
         // Bundle the default font so a machine with no Nerd Font installed
         // still gets crisp monospace and every powerline/tree glyph. GPUI
@@ -395,5 +410,30 @@ mod tests {
                 _ => false,
             });
         assert_eq!(appkit_only, cfg!(target_os = "macos"));
+    }
+
+    /// Typing "å" crashed the app while GPUI was connected to an input method
+    /// (Sentry RUST-8). It must not see one, and our shells still must.
+    #[test]
+    fn input_method_is_hidden_only_while_gpui_starts() {
+        const VALUE: &str = "@im=omnipty-test";
+        // In a process of its own: changing the environment isn't safe next
+        // to the other tests' threads.
+        if std::env::var("XMODIFIERS").as_deref() != Ok(VALUE) {
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "tests::input_method_is_hidden_only_while_gpui_starts",
+                ])
+                .env("XMODIFIERS", VALUE)
+                .status()
+                .unwrap();
+            assert!(status.success());
+            return;
+        }
+        // GPUI looks for "@im=<name>" and skips XIM without it.
+        let during = without_xim(|| std::env::var("XMODIFIERS"));
+        assert_eq!(during.as_deref(), Ok(""));
+        assert_eq!(std::env::var("XMODIFIERS").as_deref(), Ok(VALUE));
     }
 }
