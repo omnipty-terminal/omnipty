@@ -1,7 +1,9 @@
 //! Single-key edits to config.toml that leave the rest of the file — layout,
 //! comments, other keys — as the user wrote it. No GPUI in here.
 
+use std::ffi::CString;
 use std::io;
+use std::os::unix::ffi::OsStrExt as _;
 use std::path::Path;
 
 use toml_edit::{Array, DocumentMut, InlineTable, Item, Table, TableLike, Value};
@@ -119,7 +121,11 @@ pub fn write_key(doc: &mut DocumentMut, path: &[&str], value: &SettingValue) -> 
     // Comments under a table's last line belong, as far as TOML goes, to
     // whatever follows. Keep the ones about this table above the new key.
     if let Some((position, split)) = section {
-        let moved = edit_text_after(doc, position, split);
+        let mut moved = edit_text_after(doc, position, split);
+        // A file can end without a newline; the key can't go on that line.
+        if !moved.is_empty() && !moved.ends_with('\n') {
+            moved.push('\n');
+        }
         if !moved.is_empty()
             && let Some(mut k) = table_mut(doc, found).and_then(|t| t.key_mut(key))
         {
@@ -164,9 +170,13 @@ pub fn set_preset(doc: &mut DocumentMut, name: &str, variant: Option<&str>) -> R
 }
 
 /// Whether the file can be written: Nix's home-manager, for one, makes it a
-/// read-only link into its store.
+/// read-only link into its store. Asked rather than tried: on Linux, closing a
+/// file opened for writing counts as a change to whoever is watching it, and
+/// the Settings window asks on every change.
 pub fn writable(path: &Path) -> bool {
-    !path.exists() || std::fs::OpenOptions::new().write(true).open(path).is_ok()
+    !path.exists()
+        || CString::new(path.as_os_str().as_bytes())
+            .is_ok_and(|path| unsafe { libc::access(path.as_ptr(), libc::W_OK) } == 0)
 }
 
 /// Write a temporary file and rename it into place, so a crash can't leave
@@ -439,6 +449,16 @@ mod tests {
             "[shell]\nintegration = true # markers\n    # and more\nprogram = \"/bin/zsh\"\n\n# tree\n[tree]\n"
         );
         assert_eq!(edited(&out, &["shell", "program"], Unset), text);
+
+        // Nothing after the comment, not even a newline.
+        assert_eq!(
+            edited(
+                "[window]\nblur = true\n  # and more",
+                &["window", "opacity"],
+                Float(0.5)
+            ),
+            "[window]\nblur = true\n  # and more\nopacity = 0.5\n"
+        );
     }
 
     #[test]

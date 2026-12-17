@@ -418,6 +418,27 @@ mod tests {
         assert!(seen, "a change to the link's target went unnoticed");
     }
 
+    /// On Linux this would otherwise have the Settings window reload forever:
+    /// it asks on every reload.
+    #[test]
+    fn asking_whether_the_config_is_writable_is_not_a_change() {
+        let dir = std::env::temp_dir().join(format!("omnipty-ask-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        std::fs::write(&path, "").unwrap();
+
+        let (_watcher, mut rx) = watch_path(&path).unwrap();
+        // The write above may still be reported.
+        std::thread::sleep(Duration::from_millis(1000));
+        while rx.try_recv().is_ok() {}
+        assert!(crate::settings::write::writable(&path));
+        std::thread::sleep(Duration::from_millis(1000));
+        let quiet = rx.try_recv().is_err();
+        let _ = std::fs::remove_dir_all(dir);
+        assert!(quiet, "asking was reported as a change");
+    }
+
     #[test]
     fn generated_config_parses_and_speaks_this_platforms_keys() {
         let text = default_config_file();

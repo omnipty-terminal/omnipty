@@ -42,9 +42,46 @@ pub(super) enum Field {
 
 pub(super) struct Edit {
     pub line: LineEdit,
-    /// Typed into since the last save.
-    changed: bool,
+    /// The text as it was opened or last saved.
+    saved: String,
+    /// What escape puts back, once a pause in typing has saved over it.
+    before: Option<SettingValue>,
     pub error: Option<String>,
+}
+
+impl Edit {
+    fn new(text: String) -> Self {
+        let mut line = LineEdit::new(text.clone());
+        line.select_all();
+        Self {
+            line,
+            saved: text,
+            before: None,
+            error: None,
+        }
+    }
+
+    /// Whether there's anything to save. Moving the cursor isn't typing.
+    fn changed(&self) -> bool {
+        self.line.text != self.saved
+    }
+
+    /// A pause in typing saved the text, in place of `before`.
+    fn paused(&mut self, before: SettingValue) {
+        self.saved = self.line.text.clone();
+        self.before.get_or_insert(before);
+        self.error = None;
+    }
+
+    /// The file was given another value, which the field would show as
+    /// `text`. Unsaved typing stays, but escape mustn't undo the new value.
+    fn overtaken(&mut self, text: String) {
+        if self.changed() {
+            self.before = None;
+        } else {
+            *self = Self::new(text);
+        }
+    }
 }
 
 pub(super) struct Menu {
@@ -118,6 +155,10 @@ impl SettingsView {
         }
 
         let mut subscriptions = vec![
+            cx.on_app_quit(|this, cx| {
+                this.leave(cx);
+                async {}
+            }),
             cx.observe_window_appearance(window, |this, window, cx| {
                 this.dark = crate::app::appearance_is_dark(window.appearance());
                 cx.notify();
@@ -196,7 +237,19 @@ impl SettingsView {
                 self.broken = None;
                 self.warning = warning;
                 if config != self.config {
+                    let row = match self.active {
+                        Some(Field::Row(row)) => Some((row, self.value(row))),
+                        _ => None,
+                    };
                     self.adopt(config);
+                    if let Some((row, old)) = row
+                        && self.value(row) != old
+                    {
+                        let text = self.edit_text(row);
+                        if let Some(edit) = &mut self.edit {
+                            edit.overtaken(text);
+                        }
+                    }
                 }
             }
             Err(message) => {
@@ -288,24 +341,18 @@ impl SettingsView {
         self.leave(cx);
         self.active = Some(Field::Row(row));
         if SETTINGS[row].is_typed() && !self.locked() {
-            self.edit = Some(self.edit_for(row));
+            self.edit = Some(Edit::new(self.edit_text(row)));
         }
         cx.notify();
     }
 
-    fn edit_for(&self, row: usize) -> Edit {
+    /// What a row's field starts out with.
+    fn edit_text(&self, row: usize) -> String {
         let setting = &SETTINGS[row];
         // A list is added to; its items are there already.
-        let text = match setting.control {
+        match setting.control {
             Control::StringList => String::new(),
             _ => setting.show(&self.value(row)),
-        };
-        let mut line = LineEdit::new(text);
-        line.select_all();
-        Edit {
-            line,
-            changed: false,
-            error: None,
         }
     }
 
@@ -323,7 +370,7 @@ impl SettingsView {
         let (Some(Field::Row(row)), Some(edit)) = (self.active, &self.edit) else {
             return;
         };
-        if !edit.changed {
+        if !edit.changed() {
             return;
         }
         let text = edit.line.text.clone();
@@ -337,17 +384,20 @@ impl SettingsView {
             items.push(text);
             Ok(Some(SettingValue::List(items)))
         } else {
-            SETTINGS[row].parse(&text, done)
+            SETTINGS[row].parse(&text, &self.value(row), done)
         };
         match parsed {
             Ok(None) => {}
             Ok(Some(value)) => {
-                self.set(row, value, cx);
+                let before = self.value(row);
+                self.set(row, value.clone(), cx);
+                // Not always `value` itself: "1500ms" reads back as "1.5s".
+                let now = self.value(row);
+                let saved = now == value || now != before;
                 if done {
-                    self.edit = Some(self.edit_for(row));
-                } else if let Some(edit) = &mut self.edit {
-                    edit.changed = false;
-                    edit.error = None;
+                    self.edit = Some(Edit::new(self.edit_text(row)));
+                } else if saved && let Some(edit) = &mut self.edit {
+                    edit.paused(before);
                 }
             }
             Err(message) => {
@@ -387,7 +437,6 @@ impl SettingsView {
             Some(Field::Search) => self.scroll.set_offset(point(px(0.0), px(0.0))),
             Some(Field::Row(_)) => {
                 if let Some(edit) = &mut self.edit {
-                    edit.changed = true;
                     edit.error = None;
                 }
                 self.typed += 1;
@@ -499,9 +548,12 @@ impl SettingsView {
             if self.active == Some(Field::Search) {
                 self.search = LineEdit::default();
             }
-            // Dropped, not saved: that's what escape is for.
-            self.edit = None;
-            self.active = None;
+            // Dropped, not saved: that's what escape is for. What a pause
+            // has saved already is put back.
+            let before = self.edit.take().and_then(|edit| edit.before);
+            if let (Some(Field::Row(row)), Some(before)) = (self.active.take(), before) {
+                self.set(row, before, cx);
+            }
         }
         cx.notify();
     }
@@ -544,7 +596,7 @@ impl SettingsView {
             self.set(row, value, cx);
         }
         if self.edit.is_some() {
-            self.edit = Some(self.edit_for(row));
+            self.edit = Some(Edit::new(self.edit_text(row)));
         }
     }
 
@@ -1061,5 +1113,51 @@ impl Render for SettingsView {
             .when_some(self.drag, |d, (row, _)| {
                 d.child(self.render_drag_overlay(row, cx))
             })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn typed(edit: &mut Edit, text: &str) {
+        edit.line.select_all();
+        edit.line.insert(text);
+    }
+
+    #[test]
+    fn moving_the_cursor_is_not_an_edit() {
+        let mut edit = Edit::new("5000000".into());
+        assert!(edit.line.handle(&gpui::Keystroke::parse("left").unwrap()));
+        assert!(!edit.changed());
+        typed(&mut edit, "5");
+        assert!(edit.changed());
+    }
+
+    #[test]
+    fn escape_goes_back_past_every_pause() {
+        let mut edit = Edit::new("14.0".into());
+        typed(&mut edit, "40");
+        edit.paused(SettingValue::Float(14.0));
+        assert!(!edit.changed());
+        typed(&mut edit, "41");
+        edit.paused(SettingValue::Float(40.0));
+        assert_eq!(edit.before, Some(SettingValue::Float(14.0)));
+    }
+
+    #[test]
+    fn a_hand_edit_to_the_file_wins_over_an_idle_field() {
+        let mut edit = Edit::new("14.0".into());
+        edit.overtaken("18.0".into());
+        assert_eq!(edit.line.text, "18.0");
+        assert!(!edit.changed());
+
+        // Typing under way stays, but escape leaves the file's value alone.
+        typed(&mut edit, "20");
+        edit.paused(SettingValue::Float(18.0));
+        typed(&mut edit, "21");
+        edit.overtaken("16.0".into());
+        assert_eq!(edit.line.text, "21");
+        assert_eq!(edit.before, None);
     }
 }

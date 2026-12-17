@@ -183,9 +183,26 @@ impl Setting {
         }
     }
 
-    /// What typed `text` means. `Ok(None)` is a number that may be on its way
-    /// to a valid one ("1" before "14"); once `done` it's brought in range.
-    pub fn parse(&self, text: &str, done: bool) -> Result<Option<SettingValue>, String> {
+    /// Whether half a value does harm, so that a pause in typing isn't enough
+    /// to save it: "5" on the way to "50000" lines of scrollback would throw
+    /// away the output already there, and half a path is no shell.
+    fn waits_until_done(&self) -> bool {
+        matches!(self.control, Control::Text { .. })
+            || matches!(
+                self.path,
+                ["shell", "scrollback"] | ["images", "memory_limit"]
+            )
+    }
+
+    /// What typed `text` means, in place of `current`. `Ok(None)` isn't to be
+    /// saved yet: a number that may be on its way to a valid one ("1" before
+    /// "14"), or a row that waits. Once `done` a number is brought in range.
+    pub fn parse(
+        &self,
+        text: &str,
+        current: &SettingValue,
+        done: bool,
+    ) -> Result<Option<SettingValue>, String> {
         let trimmed = text.trim();
         match self.control {
             Control::Number { min, max, .. } => {
@@ -194,7 +211,8 @@ impl Setting {
                     .ok()
                     .filter(|n| n.is_finite())
                     .ok_or("not a number")?;
-                if !done && !(min..=max).contains(&n) {
+                let (min, max) = reach(min, max, current);
+                if !done && (self.waits_until_done() || !(min..=max).contains(&n)) {
                     return Ok(None);
                 }
                 Ok(Some(self.number(n.clamp(min, max), 4)))
@@ -203,6 +221,7 @@ impl Setting {
                 DurationText::parse(trimmed)?;
                 Ok(Some(Text(trimmed.to_string())))
             }
+            _ if !done && self.waits_until_done() => Ok(None),
             Control::Text { optional: true, .. } if trimmed.is_empty() => {
                 Ok(Some(SettingValue::Unset))
             }
@@ -231,11 +250,8 @@ impl Setting {
             Control::Theme => return cycle(PRESET_NAMES.to_vec()),
             _ => return None,
         };
-        let n = match value {
-            SettingValue::Int(i) => *i as f64,
-            SettingValue::Float(f) => *f,
-            _ => return None,
-        };
+        let (min, max) = reach(min, max, value);
+        let n = as_number(value)?;
         let n = if up { n + step } else { n - step };
         Some(self.number(n.clamp(min, max), decimals))
     }
@@ -257,6 +273,20 @@ impl Setting {
         self.shown = shown;
         self
     }
+}
+
+fn as_number(value: &SettingValue) -> Option<f64> {
+    match value {
+        SettingValue::Int(i) => Some(*i as f64),
+        SettingValue::Float(f) => Some(*f),
+        _ => None,
+    }
+}
+
+/// The range a control offers, stretched to a value the file already holds:
+/// the file takes more than the window does, and + mustn't lower it.
+fn reach(min: f64, max: f64, current: &SettingValue) -> (f64, f64) {
+    as_number(current).map_or((min, max), |n| (min.min(n), max.max(n)))
 }
 
 /// What the window leaves to the file: lists of tables and runs of colors,
@@ -729,33 +759,66 @@ mod tests {
 
     #[test]
     fn typed_text_waits_until_it_makes_sense() {
-        let size = setting("font.size");
-        assert_eq!(size.parse("14", false), Ok(Some(SettingValue::Float(14.0))));
+        let parse = |key, text, done| {
+            let s = setting(key);
+            s.parse(text, &s.default(), done)
+        };
+        let size = "font.size";
         assert_eq!(
-            size.parse("1", false),
+            parse(size, "14", false),
+            Ok(Some(SettingValue::Float(14.0)))
+        );
+        assert_eq!(
+            parse(size, "1", false),
             Ok(None),
             "could be on the way to 14"
         );
-        assert_eq!(size.parse("1", true), Ok(Some(SettingValue::Float(6.0))));
-        assert!(size.parse("big", true).is_err());
-        assert!(size.parse("inf", true).is_err());
-        let lines = setting("shell.scrollback");
+        assert_eq!(parse(size, "1", true), Ok(Some(SettingValue::Float(6.0))));
+        assert!(parse(size, "big", true).is_err());
+        assert!(parse(size, "inf", true).is_err());
         assert_eq!(
-            lines.parse("5000", false),
-            Ok(Some(SettingValue::Int(5000)))
-        );
-        assert_eq!(
-            setting("shell.program").parse(" ", true),
+            parse("shell.program", " ", true),
             Ok(Some(SettingValue::Unset))
         );
         assert_eq!(
-            setting("prompt.separator").parse(" ", true),
+            parse("prompt.separator", " ", true),
             Ok(Some(Text(" ".into())))
         );
-        assert!(
-            setting("notifications.min_duration")
-                .parse("soon", true)
-                .is_err()
+        assert!(parse("notifications.min_duration", "soon", true).is_err());
+    }
+
+    #[test]
+    fn a_pause_never_saves_half_a_value_that_does_harm() {
+        for (key, half, whole) in [
+            ("shell.scrollback", "5", SettingValue::Int(5)),
+            ("images.memory_limit", "2", SettingValue::Int(2)),
+            ("shell.program", "/bin/z", Text("/bin/z".into())),
+            ("shell.program", "", SettingValue::Unset),
+            ("editor.open_at_line", "my", Text("my".into())),
+        ] {
+            let s = setting(key);
+            assert_eq!(s.parse(half, &s.default(), false), Ok(None), "{key}");
+            assert_eq!(s.parse(half, &s.default(), true), Ok(Some(whole)), "{key}");
+        }
+    }
+
+    #[test]
+    fn a_value_past_the_windows_range_is_not_pulled_into_it() {
+        let lines = setting("shell.scrollback");
+        let five_million = SettingValue::Int(5_000_000);
+        assert_eq!(lines.step(&five_million, true), Some(five_million.clone()));
+        assert_eq!(
+            lines.step(&five_million, false),
+            Some(SettingValue::Int(4_999_000))
+        );
+        assert_eq!(
+            lines.parse("4000000", &five_million, true),
+            Ok(Some(SettingValue::Int(4_000_000)))
+        );
+        assert_eq!(
+            lines.parse("4000000", &lines.default(), true),
+            Ok(Some(SettingValue::Int(1_000_000))),
+            "from inside the range, its end still holds"
         );
     }
 
