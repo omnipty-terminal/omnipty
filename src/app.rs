@@ -796,9 +796,11 @@ impl OmniPTY {
         let mut config_watcher = None;
         if let Some((watcher, mut rx)) = config::watch() {
             config_watcher = Some(watcher);
-            cx.spawn(async move |this, cx| {
+            cx.spawn_in(window, async move |this, cx| {
                 while let Some(()) = rx.next().await {
-                    let alive = this.update(cx, |this, cx| this.reload_config(cx)).is_ok();
+                    let alive = this
+                        .update_in(cx, |this, window, cx| this.reload_config(window, cx))
+                        .is_ok();
                     if !alive {
                         break;
                     }
@@ -833,7 +835,7 @@ impl OmniPTY {
         let resolved = Rc::new(keymap::resolve(&config.keymap));
         let config_error = config_error.or_else(|| resolved.error_banner());
 
-        let drawer_visible = config.tree.open_on_startup;
+        let drawer_visible = config.opens_drawer();
         let (drawer_width, tree_split) = load_drawer_state();
         let mut this = Self {
             config,
@@ -1900,7 +1902,7 @@ impl OmniPTY {
         let _ = std::fs::write(path, state);
     }
 
-    fn reload_config(&mut self, cx: &mut Context<Self>) {
+    fn reload_config(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match config::reload() {
             Ok(new_config) => {
                 if new_config == *self.config {
@@ -1913,6 +1915,7 @@ impl OmniPTY {
                 // or not.
                 let width_changed = new_config.tree.width != self.config.tree.width;
                 let height_changed = new_config.tree.height != self.config.tree.height;
+                let minimalist_changed = new_config.minimalist != self.config.minimalist;
                 if width_changed {
                     self.drawer_width = None;
                 }
@@ -1926,6 +1929,9 @@ impl OmniPTY {
                     crate::telemetry::disable();
                 }
                 self.config = Rc::new(new_config);
+                if minimalist_changed {
+                    self.apply_minimalist(window, cx);
+                }
                 self.run_startup_commands =
                     self.config.workspaces.run_startup_commands && !self.startup_skipped_at_launch;
                 self.theme = Rc::new(Theme::resolve(&self.config.colors, self.dark_appearance));
@@ -1960,6 +1966,38 @@ impl OmniPTY {
             }
         }
         cx.notify();
+    }
+
+    /// `minimalist` changed. It asks for the drawer and both bars gone, or
+    /// all three back the way their own options have them: either way over
+    /// whatever this window's toggles were left at.
+    fn apply_minimalist(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.status_bar_override = None;
+        self.tab_bar_override = None;
+        self.drawer_visible = self.config.opens_drawer();
+        let in_drawer = self.tree_focus(cx).is_focused(window) || self.ws_focus.is_focused(window);
+        if !self.drawer_visible && in_drawer {
+            window.focus(&self.term_focus(cx));
+        }
+        cx.notify();
+    }
+
+    /// Flip `minimalist` in config.toml, the same as the Settings window's
+    /// switch: every window follows, and it is still set at the next launch.
+    fn toggle_minimalist(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // This window first, so the key answers at once and the file
+        // watcher's reload finds nothing to do here.
+        let on = !self.config.minimalist;
+        let mut config = (*self.config).clone();
+        config.minimalist = on;
+        self.config = Rc::new(config);
+        self.apply_minimalist(window, cx);
+        let saved = write::edit_config(|doc| {
+            write::write_key(doc, &["minimalist"], &SettingValue::Bool(on))
+        });
+        if let Err(e) = saved {
+            self.toast(ToastKind::Error, e, cx);
+        }
     }
 
     /// The system switched between light and dark. With `follow_system`
@@ -6145,6 +6183,16 @@ impl OmniPTY {
             )
     }
 
+    /// The config's answer, unless this window's toggle has been used.
+    fn status_bar_shown(&self) -> bool {
+        self.status_bar_override
+            .unwrap_or(self.config.shows_status_bar())
+    }
+
+    fn tab_bar_shown(&self) -> bool {
+        self.tab_bar_override.unwrap_or(self.config.shows_tab_bar())
+    }
+
     /// Linux: which bar the ☰ menu button floats over. A top status bar
     /// spans the full width, so it is the corner whenever it's shown; then
     /// the drawer's header; then the tab bar. With all three hidden the
@@ -6154,10 +6202,8 @@ impl OmniPTY {
         if !cfg!(target_os = "linux") {
             return None;
         }
-        let status_bar = self
-            .status_bar_override
-            .unwrap_or(self.config.status_bar.enabled);
-        let tab_bar = self.tab_bar_override.unwrap_or(self.config.tabs.enabled);
+        let status_bar = self.status_bar_shown();
+        let tab_bar = self.tab_bar_shown();
         if status_bar && self.config.status_bar.position == StatusBarPosition::Top {
             Some(AppMenuCorner::StatusBar)
         } else if self.drawer_visible {
@@ -6964,10 +7010,8 @@ impl Render for OmniPTY {
             self.save_bounds_debounced(bounds, cx);
         }
 
-        let status_bar = self
-            .status_bar_override
-            .unwrap_or(self.config.status_bar.enabled);
-        let tab_bar = self.tab_bar_override.unwrap_or(self.config.tabs.enabled);
+        let status_bar = self.status_bar_shown();
+        let tab_bar = self.tab_bar_shown();
         let bar_on_top = self.config.status_bar.position == StatusBarPosition::Top;
 
         // Linux: the drawer pads its header for the ☰ menu button only
@@ -7194,16 +7238,15 @@ impl Render for OmniPTY {
             .on_action(|_: &Zoom, window, _cx| window.zoom_window())
             .on_action(|_: &ToggleFullscreen, window, _cx| window.toggle_fullscreen())
             .on_action(cx.listener(|this, _: &ToggleStatusBar, _w, cx| {
-                let current = this
-                    .status_bar_override
-                    .unwrap_or(this.config.status_bar.enabled);
-                this.status_bar_override = Some(!current);
+                this.status_bar_override = Some(!this.status_bar_shown());
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &ToggleTabBar, _w, cx| {
-                let current = this.tab_bar_override.unwrap_or(this.config.tabs.enabled);
-                this.tab_bar_override = Some(!current);
+                this.tab_bar_override = Some(!this.tab_bar_shown());
                 cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &ToggleMinimalist, window, cx| {
+                this.toggle_minimalist(window, cx);
             }))
             .on_action(cx.listener(|this, _: &SelectTheme, window, cx| {
                 this.open_theme_picker(window, cx);

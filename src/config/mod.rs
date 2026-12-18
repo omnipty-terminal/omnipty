@@ -227,6 +227,7 @@ const DEFAULT_CONFIG_FILE: &str = r##"# OmniPTY configuration.
 
 #bell = "none"                # none | sound | visual
 #copy_on_select = false       # mouse selection copies to clipboard on release
+#minimalist = false           # true hides the drawer, status bar and tab bar together
 
 [font]
 family      = "JetBrainsMono Nerd Font Mono"

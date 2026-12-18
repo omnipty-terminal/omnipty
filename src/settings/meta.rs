@@ -147,6 +147,7 @@ impl Setting {
             "font" => "Font",
             "images" => "Images",
             "markdown" => "Markdown",
+            "minimalist" => "Window",
             "notifications" => "Notifications",
             "prompt" => "Prompt",
             "shell" => "Shell",
@@ -427,6 +428,9 @@ pub static SETTINGS: &[Setting] = &[
         number(0.0, 100.0, 1.0, 0), |c| SettingValue::float(c.window.padding.x)),
     row(Appearance, &["window", "padding", "y"], "Vertical padding", "Pixels between the text and the pane's top and bottom",
         number(0.0, 100.0, 1.0, 0), |c| SettingValue::float(c.window.padding.y)),
+    row(Appearance, &["minimalist"], "Minimalist view",
+        "Hide the drawer, status bar and tab bar together, whatever their own settings say",
+        Toggle, |c| Bool(c.minimalist)),
     row(Appearance, &["window", "titlebar"], "Titlebar", "Hidden leaves only the window buttons, over the terminal",
         Choice(&[("native", "Native"), ("hidden", "Hidden")]), |c| name(c.window.titlebar))
         .applies(NewWindows)

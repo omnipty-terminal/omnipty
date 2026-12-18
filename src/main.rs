@@ -110,6 +110,7 @@ pub(crate) fn menus() -> Vec<Menu> {
                 MenuItem::action("Focus File Tree", FocusTree),
                 MenuItem::action("Toggle Status Bar", ToggleStatusBar),
                 MenuItem::action("Toggle Tab Bar", ToggleTabBar),
+                MenuItem::action("Toggle Minimalist View", ToggleMinimalist),
                 MenuItem::separator(),
                 MenuItem::action("Increase Font Size", FontIncrease),
                 MenuItem::action("Decrease Font Size", FontDecrease),

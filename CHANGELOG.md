@@ -25,6 +25,13 @@ write for users: what changed and why it matters, not which files moved.
   your `$EDITOR`, is now in the command palette. It has no key of its own; to
   put the old behaviour back, add `"cmd-," = "app::settings_file"` under
   `[keymap]` (`"ctrl-,"` on Linux).
+- **Minimalist view.** One switch hides the file tree drawer, the status bar
+  and the tab bar together, leaving just the terminal. Flip it with
+  `cmd-shift-m` (`ctrl-shift-m` on Linux), View → Toggle Minimalist View, the
+  command palette, or Settings → Appearance → Minimalist view; in
+  `config.toml` it is `minimalist = true` at the top. Turning it off puts all
+  three back the way their own settings have them. `cmd-b` and View → Toggle
+  Status Bar / Toggle Tab Bar still show one for the window you're in.
 
 ### Fixed
 

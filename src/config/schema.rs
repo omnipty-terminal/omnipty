@@ -17,6 +17,10 @@ pub struct Config {
     pub tabs: TabsConfig,
     pub bell: BellMode,
     pub copy_on_select: bool,
+    /// Hide the drawer, the status bar and the tab bar together, whatever
+    /// `tree.open_on_startup`, `status_bar.enabled` and `tabs.enabled` say.
+    /// The session toggles still bring one back.
+    pub minimalist: bool,
     pub keymap: KeymapConfig,
     pub notifications: NotificationsConfig,
     pub commands: CommandsConfig,
@@ -27,6 +31,21 @@ pub struct Config {
     pub markdown: MarkdownConfig,
     pub images: ImagesConfig,
     pub crash_reports: CrashReportsConfig,
+}
+
+impl Config {
+    pub fn shows_status_bar(&self) -> bool {
+        self.status_bar.enabled && !self.minimalist
+    }
+
+    pub fn shows_tab_bar(&self) -> bool {
+        self.tabs.enabled && !self.minimalist
+    }
+
+    /// Whether a new window starts with the drawer showing.
+    pub fn opens_drawer(&self) -> bool {
+        self.tree.open_on_startup && !self.minimalist
+    }
 }
 
 /// Crash reports sent to the OmniPTY developer through Sentry: the stack
@@ -1095,6 +1114,20 @@ mod tabs_config_tests {
         assert!(!c.tabs.enabled && !c.tabs.show_numbers);
         assert_eq!(c.status_bar.tab, StatusBarTab::Name);
         assert!(toml::from_str::<Config>("[status_bar]\ntab = \"title\"\n").is_err());
+    }
+
+    #[test]
+    fn minimalist_hides_the_drawer_and_both_bars() {
+        let d = Config::default();
+        assert!(d.shows_status_bar() && d.shows_tab_bar() && d.opens_drawer());
+
+        // Over the three options' own values, left on.
+        let c: Config = toml::from_str("minimalist = true\n").unwrap();
+        assert!(c.status_bar.enabled && c.tabs.enabled && c.tree.open_on_startup);
+        assert!(!c.shows_status_bar() && !c.shows_tab_bar() && !c.opens_drawer());
+
+        let off: Config = toml::from_str("[tabs]\nenabled = false\n").unwrap();
+        assert!(!off.shows_tab_bar() && off.shows_status_bar());
     }
 
     #[test]
