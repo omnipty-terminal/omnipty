@@ -52,6 +52,19 @@ write for users: what changed and why it matters, not which files moved.
   `min_duration` or `startup_timeout` too big to represent is now reported
   like any other config error.
 
+## [0.10.2] - 2026-12-17
+
+### Fixed
+
+- **Typing `å` no longer crashes OmniPTY on Linux under X11.** With an input
+  method such as IBus or Fcitx running, `å` and other non-English letters
+  could close the app mid-word. OmniPTY doesn't support input methods yet, so
+  under X11 it no longer connects to one, and these letters now come straight
+  from your keyboard layout.
+- **Closing the last window on Linux under X11 quits cleanly.** Closing it
+  from the title bar or with the window manager's shortcut ended in a crash
+  instead of a normal quit.
+
 ## [0.10.1] - 2026-11-30
 
 ### Fixed
