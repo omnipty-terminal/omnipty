@@ -58,6 +58,7 @@ write for users: what changed and why it matters, not which files moved.
 - **An absurdly long duration in the config no longer crashes OmniPTY.** A
   `min_duration` or `startup_timeout` too big to represent is now reported
   like any other config error.
+  
 ### Changed
 
 - **Crash reports on Linux name the graphics card and driver.** A crash in
@@ -125,7 +126,6 @@ write for users: what changed and why it matters, not which files moved.
 - **OmniPTY reopens on the workspace you left.** The pinned workspace that
   was in front when you quit is selected again on the next launch, instead of
   always the first in the list.
-
 
 ## [0.9.4] - 2026-11-06
 
