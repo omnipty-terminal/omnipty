@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 /// Resolved configuration. Every field has a serde default so a three-line
 /// config file works; the `Default` impls below are the merge-over-defaults.
@@ -17,6 +17,10 @@ pub struct Config {
     pub tabs: TabsConfig,
     pub bell: BellMode,
     pub copy_on_select: bool,
+    /// Hide the drawer, the status bar and the tab bar together, whatever
+    /// `tree.open_on_startup`, `status_bar.enabled` and `tabs.enabled` say.
+    /// The session toggles still bring one back.
+    pub minimalist: bool,
     pub keymap: KeymapConfig,
     pub notifications: NotificationsConfig,
     pub commands: CommandsConfig,
@@ -27,6 +31,21 @@ pub struct Config {
     pub markdown: MarkdownConfig,
     pub images: ImagesConfig,
     pub crash_reports: CrashReportsConfig,
+}
+
+impl Config {
+    pub fn shows_status_bar(&self) -> bool {
+        self.status_bar.enabled && !self.minimalist
+    }
+
+    pub fn shows_tab_bar(&self) -> bool {
+        self.tabs.enabled && !self.minimalist
+    }
+
+    /// Whether a new window starts with the drawer showing.
+    pub fn opens_drawer(&self) -> bool {
+        self.tree.open_on_startup && !self.minimalist
+    }
 }
 
 /// Crash reports sent to the OmniPTY developer through Sentry: the stack
@@ -69,7 +88,7 @@ impl Default for ImagesConfig {
 
 /// Where something that needs a pane of its own opens: a new tab, or a
 /// split to the right of the focused pane.
-#[derive(Debug, Clone, Copy, Deserialize, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, Default, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum OpenIn {
     #[default]
@@ -147,7 +166,7 @@ impl Default for CursorConfig {
     }
 }
 
-#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum CursorStyleName {
     Block,
@@ -155,7 +174,7 @@ pub enum CursorStyleName {
     Underline,
 }
 
-#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum UnfocusedCursor {
     Hollow,
@@ -324,7 +343,9 @@ impl DurationText {
                 ));
             }
         };
-        Ok(Self(std::time::Duration::from_secs_f64(secs)))
+        std::time::Duration::try_from_secs_f64(secs)
+            .map(Self)
+            .map_err(|_| format!("duration \"{text}\" is too long"))
     }
 }
 
@@ -338,12 +359,11 @@ impl<'de> Deserialize<'de> for DurationText {
         }
         match Raw::deserialize(deserializer)? {
             Raw::Text(t) => DurationText::parse(&t).map_err(serde::de::Error::custom),
-            Raw::Number(n) if n.is_finite() && n >= 0.0 => {
-                Ok(DurationText(std::time::Duration::from_secs_f64(n)))
-            }
-            Raw::Number(_) => Err(serde::de::Error::custom(
-                "duration must be a non-negative number of seconds",
-            )),
+            Raw::Number(n) => std::time::Duration::try_from_secs_f64(n)
+                .map(DurationText)
+                .map_err(|_| {
+                    serde::de::Error::custom("duration must be a non-negative number of seconds")
+                }),
         }
     }
 }
@@ -464,7 +484,7 @@ impl Default for StatusBarConfig {
     }
 }
 
-#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum StatusBarTab {
     Number,
@@ -495,7 +515,7 @@ impl Default for TabsConfig {
 /// Closing a workspace's last tab either takes the workspace with it (and
 /// the window with the last workspace), or leaves the workspace with a
 /// fresh tab in the home directory.
-#[derive(Debug, Clone, Copy, Deserialize, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, Default, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum CloseLastTab {
     #[default]
@@ -503,7 +523,7 @@ pub enum CloseLastTab {
     NewTab,
 }
 
-#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum StatusBarPosition {
     Top,
@@ -586,7 +606,7 @@ impl<'de> Deserialize<'de> for FontFamily {
     }
 }
 
-#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum FontWeightName {
     Normal,
@@ -624,7 +644,7 @@ impl Default for WindowConfig {
 }
 
 /// Where a new tab or window starts.
-#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum NewTabDirectory {
     /// Inherit the current tab's working directory.
@@ -646,7 +666,7 @@ impl Default for Padding {
     }
 }
 
-#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum TitlebarMode {
     Native,
@@ -679,7 +699,7 @@ impl Default for ShellConfig {
     }
 }
 
-#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum OptionAsMeta {
     None,
@@ -880,7 +900,7 @@ pub enum CwdStyle {
     Basename,
 }
 
-#[derive(Debug, Clone, Copy, Deserialize, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, Default, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum BellMode {
     #[default]
@@ -1059,6 +1079,7 @@ mod duration_tests {
         assert!(DurationText::parse("soon").is_err());
         assert!(DurationText::parse("3 fortnights").is_err());
         assert!(DurationText::parse("-1s").is_err());
+        assert!(DurationText::parse("1e300h").is_err());
     }
 
     #[test]
@@ -1093,6 +1114,20 @@ mod tabs_config_tests {
         assert!(!c.tabs.enabled && !c.tabs.show_numbers);
         assert_eq!(c.status_bar.tab, StatusBarTab::Name);
         assert!(toml::from_str::<Config>("[status_bar]\ntab = \"title\"\n").is_err());
+    }
+
+    #[test]
+    fn minimalist_hides_the_drawer_and_both_bars() {
+        let d = Config::default();
+        assert!(d.shows_status_bar() && d.shows_tab_bar() && d.opens_drawer());
+
+        // Over the three options' own values, left on.
+        let c: Config = toml::from_str("minimalist = true\n").unwrap();
+        assert!(c.status_bar.enabled && c.tabs.enabled && c.tree.open_on_startup);
+        assert!(!c.shows_status_bar() && !c.shows_tab_bar() && !c.opens_drawer());
+
+        let off: Config = toml::from_str("[tabs]\nenabled = false\n").unwrap();
+        assert!(!off.shows_tab_bar() && off.shows_status_bar());
     }
 
     #[test]

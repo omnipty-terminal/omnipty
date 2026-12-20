@@ -11,6 +11,54 @@ write for users: what changed and why it matters, not which files moved.
 
 ## [Unreleased]
 
+### Added
+
+- **A Settings window.** `cmd-,` (`ctrl-,` on Linux), or OmniPTY → Settings…,
+  now opens a window with a control for nearly every option: search them, try
+  a theme by pointing at it, and see a change in your terminal as you make it.
+  It edits `config.toml` one line at a time, so your comments and layout stay
+  as they are, and edits you make to the file by hand show up in the window.
+  A ↺ beside anything you've changed puts the default back. Custom colors, ssh
+  hosts, prompt segments, and key bindings are still edited in the file; the
+  window has buttons that open it there.
+- **Open Settings File.** What `cmd-,` used to do, opening `config.toml` in
+  your `$EDITOR`, is now in the command palette. It has no key of its own; to
+  put the old behaviour back, add `"cmd-," = "app::settings_file"` under
+  `[keymap]` (`"ctrl-,"` on Linux).
+- **Minimalist view.** One switch hides the file tree drawer, the status bar
+  and the tab bar together, leaving just the terminal. Flip it with
+  `cmd-shift-m` (`ctrl-shift-m` on Linux), View → Toggle Minimalist View, the
+  command palette, or Settings → Appearance → Minimalist view; in
+  `config.toml` it is `minimalist = true` at the top. Turning it off puts all
+  three back the way their own settings have them. `cmd-b` and View → Toggle
+  Status Bar / Toggle Tab Bar still show one for the window you're in.
+
+### Fixed
+
+- **A symlinked config reloads live.** If `config.toml` was a link into a
+  dotfiles folder, saving the real file wasn't noticed until the next launch.
+  Now it is, also when you move the file and link it back with OmniPTY open.
+- **The default config's `bell` and `copy_on_select` lines work when you
+  uncomment them.** They sat under `[markdown]`, where they're an error. New
+  config files have them at the top; in an existing one, move them above the
+  first `[section]`.
+- **Picking a theme keeps your notes.** The theme picker used to replace the
+  whole `[colors]` section, taking your comments and your dark and light
+  choices with it. It now changes just the theme. Individual color overrides
+  still go, since they would hide the theme you picked.
+- **Key changes made with no window open take effect.** On macOS, editing
+  `[keymap]` after closing the last window did nothing until you restarted
+  OmniPTY. The next window you open now picks the new keys up.
+- **zsh keeps its history in the usual place on macOS.** Commands you ran in
+  OmniPTY were saved to a file of its own, so other terminals didn't know them
+  and OmniPTY didn't know theirs. They now go to `~/.zsh_history`, or wherever
+  your `.zshrc` says, and the first shell you open adds the ones saved so far.
+  Copies from before the merge are in `~/.cache/omnipty/zdotdir`, as
+  `zsh_history.before` (yours) and `zsh_history.merged` (OmniPTY's).
+- **An absurdly long duration in the config no longer crashes OmniPTY.** A
+  `min_duration` or `startup_timeout` too big to represent is now reported
+  like any other config error.
+  
 ### Changed
 
 - **Crash reports on Linux name the graphics card and driver.** A crash in
@@ -78,7 +126,6 @@ write for users: what changed and why it matters, not which files moved.
 - **OmniPTY reopens on the workspace you left.** The pinned workspace that
   was in front when you quit is selected again on the next launch, instead of
   always the first in the list.
-
 
 ## [0.9.4] - 2026-11-06
 

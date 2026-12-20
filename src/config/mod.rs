@@ -1,7 +1,8 @@
 pub mod schema;
 pub mod theme;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use futures::channel::mpsc::UnboundedReceiver;
@@ -46,14 +47,21 @@ pub fn load() -> (Config, Option<String>) {
 
 /// Re-parse the config file, for live reload. `Err` carries a banner message.
 pub fn reload() -> Result<Config, String> {
+    match read()? {
+        (_, Some(warning)) => Err(warning),
+        (config, None) => Ok(config),
+    }
+}
+
+/// The config file as it stands. `Err` when it doesn't parse; a file that
+/// does can still carry a warning about a value that makes no sense.
+pub fn read() -> Result<(Config, Option<String>), String> {
     let path = config_path();
     let text = std::fs::read_to_string(&path).map_err(|e| format!("config unreadable: {e}"))?;
     let config = toml::from_str::<Config>(&text)
         .map_err(|e| format!("config error: {}", first_line(&e.to_string())))?;
-    if let Some(warning) = validate(&config) {
-        return Err(warning);
-    }
-    Ok(config)
+    let warning = validate(&config);
+    Ok((config, warning))
 }
 
 fn validate(config: &Config) -> Option<String> {
@@ -105,39 +113,77 @@ fn first_line(s: &str) -> String {
         .to_string()
 }
 
+/// Watches for as long as it's kept.
+pub struct ConfigWatcher(#[expect(dead_code)] Arc<Mutex<Option<FileWatcher>>>);
+type FileWatcher = Debouncer<notify::RecommendedWatcher, FileIdMap>;
+
 /// Watch the config file's parent directory (editors write-and-rename, so a
 /// direct file watch misses saves). Returns the watcher (keep it alive) and a
 /// receiver that fires on debounced changes to the config file itself.
-pub fn watch() -> Option<(
-    Debouncer<notify::RecommendedWatcher, FileIdMap>,
-    UnboundedReceiver<()>,
-)> {
-    let path = config_path();
-    let dir = path.parent()?.to_path_buf();
+pub fn watch() -> Option<(ConfigWatcher, UnboundedReceiver<()>)> {
+    watch_path(&config_path())
+}
+
+fn watch_path(path: &Path) -> Option<(ConfigWatcher, UnboundedReceiver<()>)> {
+    // A symlinked config (stow, chezmoi) changes where the link points, not
+    // in the directory that holds it, so both are watched.
+    let real = |path: &Path| match path.is_symlink() {
+        true => path.canonicalize().unwrap_or_else(|_| path.to_path_buf()),
+        false => path.to_path_buf(),
+    };
+    let link = path.to_path_buf();
+    let mut target = real(&link);
+    let mut dirs = vec![link.parent()?.to_path_buf()];
+    let target_dir = target.parent()?.to_path_buf();
+    if !dirs.contains(&target_dir) {
+        dirs.push(target_dir);
+    }
+
+    // The callback adds to what's watched, so it needs the watcher it's
+    // given to. Weakly: it mustn't keep that alive.
+    let watcher = Arc::new(Mutex::new(None::<FileWatcher>));
+    let this = Arc::downgrade(&watcher);
+    let mut watched = dirs.clone();
     let (tx, rx) = futures::channel::mpsc::unbounded();
-    let file_name = path.file_name()?.to_os_string();
     let mut debouncer = new_debouncer(
         Duration::from_millis(200),
         None,
         move |result: Result<Vec<DebouncedEvent>, Vec<notify::Error>>| {
-            if let Ok(events) = result {
-                let relevant = events.iter().any(|e| {
-                    e.paths
-                        .iter()
-                        .any(|p| p.file_name() == Some(file_name.as_os_str()))
-                });
-                if relevant {
-                    tx.unbounded_send(()).ok();
-                }
+            let Ok(events) = result else { return };
+            let about = |file: &Path| {
+                let mut paths = events.iter().flat_map(|e| &e.paths);
+                paths.any(|p| p.file_name() == file.file_name())
+            };
+            if !about(&link) && !about(&target) {
+                return;
             }
+            // The file may have become a link, or the link moved. Directories
+            // it has left stay watched: there are few, and what happens in
+            // them is told apart by name.
+            target = real(&link);
+            if let Some(dir) = target.parent()
+                && !watched.iter().any(|d| d == dir)
+                && let Some(watcher) = this.upgrade()
+                && let Some(debouncer) = &mut *watcher.lock().unwrap()
+                && debouncer
+                    .watcher()
+                    .watch(dir, RecursiveMode::NonRecursive)
+                    .is_ok()
+            {
+                watched.push(dir.to_path_buf());
+            }
+            tx.unbounded_send(()).ok();
         },
     )
     .ok()?;
-    debouncer
-        .watcher()
-        .watch(&dir, RecursiveMode::NonRecursive)
-        .ok()?;
-    Some((debouncer, rx))
+    for dir in &dirs {
+        debouncer
+            .watcher()
+            .watch(dir, RecursiveMode::NonRecursive)
+            .ok()?;
+    }
+    *watcher.lock().unwrap() = Some(debouncer);
+    Some((ConfigWatcher(watcher), rx))
 }
 
 /// The generated config, with the key names in its comments spelled for
@@ -145,10 +191,15 @@ pub fn watch() -> Option<(
 /// `cmd-…` mention becomes its `LINUX` keymap equivalent so the comments
 /// don't describe keys that don't exist here.
 pub fn default_config_file() -> String {
+    respell_keys(DEFAULT_CONFIG_FILE)
+}
+
+/// Text that names keys in macOS terms, in this platform's.
+pub fn respell_keys(text: &str) -> String {
+    let mut text = text.to_string();
     if cfg!(target_os = "macos") {
-        return DEFAULT_CONFIG_FILE.to_string();
+        return text;
     }
-    let mut text = DEFAULT_CONFIG_FILE.to_string();
     for (mac, linux) in LINUX_KEY_SPELLINGS {
         text = text.replace(mac, linux);
     }
@@ -175,6 +226,8 @@ const DEFAULT_CONFIG_FILE: &str = r##"# OmniPTY configuration.
 # newly started sessions.
 
 #bell = "none"                # none | sound | visual
+#copy_on_select = false       # mouse selection copies to clipboard on release
+#minimalist = false           # true hides the drawer, status bar and tab bar together
 
 [font]
 family      = "JetBrainsMono Nerd Font Mono"
@@ -229,9 +282,6 @@ open_in = "tab"               # tab | split — where a file opens when the focu
 
 [markdown]
 preview_in = "tab"            # tab | split — where a markdown preview opens
-
-# bell = "none"               # none | sound | visual
-# copy_on_select = false      # mouse selection copies to clipboard on release
 
 [status_bar]
 enabled  = true               # native bar showing cwd + git branch/dirty
@@ -364,6 +414,84 @@ mod tests {
         assert!(crash_reports_answered("[crash_reports]\nenabled = true\n"));
         // A file that won't parse: don't pile a question onto the error banner.
         assert!(crash_reports_answered("[crash_reports\n"));
+    }
+
+    #[test]
+    fn a_symlinked_config_is_watched_where_it_really_lives() {
+        let dir = std::env::temp_dir().join(format!("omnipty-watch-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("dotfiles")).unwrap();
+        std::fs::create_dir_all(dir.join("config")).unwrap();
+        let real = dir.join("dotfiles/omnipty.toml");
+        let link = dir.join("config/config.toml");
+        std::fs::write(&real, "").unwrap();
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+
+        let (_watcher, mut rx) = watch_path(&link).unwrap();
+        let mut seen = false;
+        for i in 0..10 {
+            std::fs::write(&real, format!("# {i}")).unwrap();
+            std::thread::sleep(Duration::from_millis(500));
+            if rx.try_recv().is_ok() {
+                seen = true;
+                break;
+            }
+        }
+        let _ = std::fs::remove_dir_all(dir);
+        assert!(seen, "a change to the link's target went unnoticed");
+    }
+
+    /// Moving the file into a dotfiles folder and linking it back, with the
+    /// app running.
+    #[test]
+    fn a_config_that_becomes_a_symlink_is_still_watched() {
+        let dir = std::env::temp_dir().join(format!("omnipty-relink-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("dotfiles")).unwrap();
+        std::fs::create_dir_all(dir.join("config")).unwrap();
+        let real = dir.join("dotfiles/omnipty.toml");
+        let link = dir.join("config/config.toml");
+        std::fs::write(&link, "").unwrap();
+
+        let (_watcher, mut rx) = watch_path(&link).unwrap();
+        std::fs::rename(&link, &real).unwrap();
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        // Until the link itself has been noticed and gone quiet.
+        std::thread::sleep(Duration::from_millis(1500));
+        while rx.try_recv().is_ok() {}
+
+        let mut seen = false;
+        for i in 0..10 {
+            std::fs::write(&real, format!("# {i}")).unwrap();
+            std::thread::sleep(Duration::from_millis(500));
+            if rx.try_recv().is_ok() {
+                seen = true;
+                break;
+            }
+        }
+        let _ = std::fs::remove_dir_all(dir);
+        assert!(seen, "a change to the new target went unnoticed");
+    }
+
+    /// On Linux this would otherwise have the Settings window reload forever:
+    /// it asks on every reload.
+    #[test]
+    fn asking_whether_the_config_is_writable_is_not_a_change() {
+        let dir = std::env::temp_dir().join(format!("omnipty-ask-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        std::fs::write(&path, "").unwrap();
+
+        let (_watcher, mut rx) = watch_path(&path).unwrap();
+        // The write above may still be reported.
+        std::thread::sleep(Duration::from_millis(1000));
+        while rx.try_recv().is_ok() {}
+        assert!(crate::settings::write::writable(&path));
+        std::thread::sleep(Duration::from_millis(1000));
+        let quiet = rx.try_recv().is_err();
+        let _ = std::fs::remove_dir_all(dir);
+        assert!(quiet, "asking was reported as a change");
     }
 
     #[test]

@@ -28,6 +28,7 @@ use crate::navigator;
 use crate::notifications;
 use crate::palette::{self, PaletteItem};
 use crate::panes::{Axis, Direction, Node, NodePath};
+use crate::settings::write::{self, SettingValue};
 use crate::startup::{OnExit, StartupCommand};
 use crate::terminal::colors::{blend, translucent};
 use crate::terminal::commands::format_duration;
@@ -286,12 +287,7 @@ pub struct OmniPTY {
     /// focus — after `new` has already asked. The first modifier event
     /// inside `SHIFT_AT_LAUNCH_WINDOW` stands in for "was shift held".
     opened_at: Instant,
-    _config_watcher: Option<
-        notify_debouncer_full::Debouncer<
-            notify::RecommendedWatcher,
-            notify_debouncer_full::FileIdMap,
-        >,
-    >,
+    _config_watcher: Option<config::ConfigWatcher>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -370,7 +366,7 @@ struct ConfirmState {
     return_focus: FocusTarget,
 }
 
-fn appearance_is_dark(appearance: gpui::WindowAppearance) -> bool {
+pub(crate) fn appearance_is_dark(appearance: gpui::WindowAppearance) -> bool {
     matches!(
         appearance,
         gpui::WindowAppearance::Dark | gpui::WindowAppearance::VibrantDark
@@ -660,15 +656,7 @@ fn single_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', r"'\''"))
 }
 
-/// Open a file in the user's editor, or hand it to the OS default text
-/// editor when no $EDITOR is set — a fresh Mac has no nvim, and "command
-/// not found: nvim" is a rough first impression.
-///
-/// Only the shell knows what $EDITOR is (a GUI-launched app does not inherit
-/// it), so the choice has to be made there. `shell` is the program that will
-/// run this: under fish, csh, or nushell the Bourne syntax below is a parse
-/// error, so it goes to /bin/sh instead. That costs a non-exported $EDITOR —
-/// worth it only where the direct form cannot run at all.
+#[cfg(test)]
 fn edit_file_command(path: &Path, shell: &str) -> String {
     editor_command(path, None, shell, None)
 }
@@ -715,7 +703,15 @@ fn editor_snippet(
     )
 }
 
-/// Open a file in the user's editor, optionally at a line and column.
+/// Open a file in the user's editor, optionally at a line and column, or
+/// hand it to the OS default text editor when no $EDITOR is set: a fresh Mac
+/// has no nvim, and "command not found: nvim" is a rough first impression.
+///
+/// Only the shell knows what $EDITOR is (a GUI-launched app does not inherit
+/// it), so the choice has to be made there. `shell` is the program that will
+/// run this: under fish, csh, or nushell the Bourne syntax below is a parse
+/// error, so it goes to /bin/sh instead. That costs a non-exported $EDITOR —
+/// worth it only where the direct form cannot run at all.
 fn editor_command(
     path: &Path,
     at: Option<(u32, Option<u32>)>,
@@ -800,9 +796,11 @@ impl OmniPTY {
         let mut config_watcher = None;
         if let Some((watcher, mut rx)) = config::watch() {
             config_watcher = Some(watcher);
-            cx.spawn(async move |this, cx| {
+            cx.spawn_in(window, async move |this, cx| {
                 while let Some(()) = rx.next().await {
-                    let alive = this.update(cx, |this, cx| this.reload_config(cx)).is_ok();
+                    let alive = this
+                        .update_in(cx, |this, window, cx| this.reload_config(window, cx))
+                        .is_ok();
                     if !alive {
                         break;
                     }
@@ -837,7 +835,7 @@ impl OmniPTY {
         let resolved = Rc::new(keymap::resolve(&config.keymap));
         let config_error = config_error.or_else(|| resolved.error_banner());
 
-        let drawer_visible = config.tree.open_on_startup;
+        let drawer_visible = config.opens_drawer();
         let (drawer_width, tree_split) = load_drawer_state();
         let mut this = Self {
             config,
@@ -1907,7 +1905,7 @@ impl OmniPTY {
         let _ = std::fs::write(path, state);
     }
 
-    fn reload_config(&mut self, cx: &mut Context<Self>) {
+    fn reload_config(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match config::reload() {
             Ok(new_config) => {
                 if new_config == *self.config {
@@ -1920,6 +1918,7 @@ impl OmniPTY {
                 // or not.
                 let width_changed = new_config.tree.width != self.config.tree.width;
                 let height_changed = new_config.tree.height != self.config.tree.height;
+                let minimalist_changed = new_config.minimalist != self.config.minimalist;
                 if width_changed {
                     self.drawer_width = None;
                 }
@@ -1933,6 +1932,9 @@ impl OmniPTY {
                     crate::telemetry::disable();
                 }
                 self.config = Rc::new(new_config);
+                if minimalist_changed {
+                    self.apply_minimalist(window, cx);
+                }
                 self.run_startup_commands =
                     self.config.workspaces.run_startup_commands && !self.startup_skipped_at_launch;
                 self.theme = Rc::new(Theme::resolve(&self.config.colors, self.dark_appearance));
@@ -1969,6 +1971,38 @@ impl OmniPTY {
         cx.notify();
     }
 
+    /// `minimalist` changed. It asks for the drawer and both bars gone, or
+    /// all three back the way their own options have them: either way over
+    /// whatever this window's toggles were left at.
+    fn apply_minimalist(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.status_bar_override = None;
+        self.tab_bar_override = None;
+        self.drawer_visible = self.config.opens_drawer();
+        let in_drawer = self.tree_focus(cx).is_focused(window) || self.ws_focus.is_focused(window);
+        if !self.drawer_visible && in_drawer {
+            window.focus(&self.term_focus(cx));
+        }
+        cx.notify();
+    }
+
+    /// Flip `minimalist` in config.toml, the same as the Settings window's
+    /// switch: every window follows, and it is still set at the next launch.
+    fn toggle_minimalist(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // This window first, so the key answers at once and the file
+        // watcher's reload finds nothing to do here.
+        let on = !self.config.minimalist;
+        let mut config = (*self.config).clone();
+        config.minimalist = on;
+        self.config = Rc::new(config);
+        self.apply_minimalist(window, cx);
+        let saved = write::edit_config(|doc| {
+            write::write_key(doc, &["minimalist"], &SettingValue::Bool(on))
+        });
+        if let Err(e) = saved {
+            self.toast(ToastKind::Error, e, cx);
+        }
+    }
+
     /// The system switched between light and dark. With `follow_system`
     /// on, re-resolve the theme the same way a config reload would. A theme
     /// preview in progress is left alone; it reverts or commits on its own.
@@ -1987,16 +2021,11 @@ impl OmniPTY {
         self.apply_theme(theme, cx);
     }
 
-    /// Re-resolve the keymap and swap it in live. GPUI's keymap is
-    /// app-global, so this also refreshes the menu bar's key equivalents.
-    /// Returns a banner describing any entries that were skipped.
+    /// Re-resolve the keymap and swap it in live. Returns a banner describing
+    /// any entries that were skipped.
     fn rebind_keys(&mut self, cx: &mut Context<Self>) -> Option<String> {
         let resolved = Rc::new(keymap::resolve(&self.config.keymap));
-        cx.clear_key_bindings();
-        cx.bind_keys(resolved.bindings());
-        if cfg!(target_os = "macos") {
-            cx.set_menus(crate::menus());
-        }
+        keymap::install(&resolved, cx);
         let banner = resolved.error_banner();
         self.keymap = resolved;
         banner
@@ -2038,7 +2067,7 @@ impl OmniPTY {
             "Send crash reports to the OmniPTY developer? A report is the stack trace, \
              version and OS, never anything shown in or typed into a terminal. Yes \
              also sends a start and stop ping each launch, so crash rates mean \
-             something. Change your answer any time under [crash_reports] in the config."
+             something. Change your answer any time under Privacy in Settings."
                 .into(),
             false,
             true,
@@ -2050,13 +2079,18 @@ impl OmniPTY {
 
     fn answer_crash_reports(&mut self, id: usize, enabled: bool, cx: &mut Context<Self>) {
         self.dismiss_toast(id, cx);
-        match persist_crash_reports(enabled) {
-            Ok(()) if enabled => self.toast(
+        // The live reload then sees it: off stops a running copy at once, on
+        // waits for the next launch (see telemetry::init).
+        let answer = write::edit_config(|doc| {
+            write::write_key(doc, &["crash_reports", "enabled"], &SettingValue::Bool(enabled))
+        });
+        match answer {
+            Ok(_) if enabled => self.toast(
                 ToastKind::Info,
                 "thanks — crash reports start at the next launch".into(),
                 cx,
             ),
-            Ok(()) => {}
+            Ok(_) => {}
             Err(e) => self.toast(ToastKind::Error, e, cx),
         }
     }
@@ -3596,8 +3630,8 @@ impl OmniPTY {
         };
         let name = config::theme::PRESET_NAMES[picker.selected].to_string();
         // Update in-memory config first so the file-watcher reload no-ops.
-        // Committing a preset replaces the whole [colors] block — explicit
-        // overrides would silently defeat the theme switch otherwise. With
+        // Committing a preset drops the explicit overrides, which would
+        // silently defeat the theme switch otherwise. With
         // follow_system on, the pick is for the current appearance only:
         // set that variant and keep the rest of the block.
         let mut config = (*self.config).clone();
@@ -3612,12 +3646,14 @@ impl OmniPTY {
         } else {
             config.colors = ColorsConfig {
                 preset: Some(name.clone()),
+                preset_dark: config.colors.preset_dark,
+                preset_light: config.colors.preset_light,
                 ..Default::default()
             };
             None
         };
         self.config = Rc::new(config);
-        if let Err(e) = persist_preset(&name, variant) {
+        if let Err(e) = write::edit_config(|doc| write::set_preset(doc, &name, variant)) {
             self.sticky_toast(e);
         }
         self.preview_selected(cx);
@@ -3642,30 +3678,7 @@ impl OmniPTY {
             .take(end)
             .skip(picker.scroll)
         {
-            let preset_theme = Theme::from_config(&crate::config::schema::ColorsConfig {
-                preset: Some(name.to_string()),
-                ..Default::default()
-            });
             let is_selected = ix == picker.selected;
-            let mut swatches = div().flex().flex_row().gap(px(2.0)).items_center();
-            swatches = swatches.child(
-                div()
-                    .w(px(14.0))
-                    .h(px(14.0))
-                    .rounded_sm()
-                    .bg(preset_theme.background)
-                    .border_1()
-                    .border_color(preset_theme.ansi[8]),
-            );
-            for i in 1..7 {
-                swatches = swatches.child(
-                    div()
-                        .w(px(8.0))
-                        .h(px(14.0))
-                        .rounded_sm()
-                        .bg(preset_theme.ansi[i]),
-                );
-            }
             list = list.child(
                 div()
                     .id(ix)
@@ -3695,7 +3708,7 @@ impl OmniPTY {
                         }),
                     )
                     .child(div().flex_1().child(*name))
-                    .child(swatches),
+                    .child(theme_swatches(name)),
             );
         }
         list
@@ -6173,6 +6186,16 @@ impl OmniPTY {
             )
     }
 
+    /// The config's answer, unless this window's toggle has been used.
+    fn status_bar_shown(&self) -> bool {
+        self.status_bar_override
+            .unwrap_or(self.config.shows_status_bar())
+    }
+
+    fn tab_bar_shown(&self) -> bool {
+        self.tab_bar_override.unwrap_or(self.config.shows_tab_bar())
+    }
+
     /// Linux: which bar the ☰ menu button floats over. A top status bar
     /// spans the full width, so it is the corner whenever it's shown; then
     /// the drawer's header; then the tab bar. With all three hidden the
@@ -6182,10 +6205,8 @@ impl OmniPTY {
         if !cfg!(target_os = "linux") {
             return None;
         }
-        let status_bar = self
-            .status_bar_override
-            .unwrap_or(self.config.status_bar.enabled);
-        let tab_bar = self.tab_bar_override.unwrap_or(self.config.tabs.enabled);
+        let status_bar = self.status_bar_shown();
+        let tab_bar = self.tab_bar_shown();
         if status_bar && self.config.status_bar.position == StatusBarPosition::Top {
             Some(AppMenuCorner::StatusBar)
         } else if self.drawer_visible {
@@ -6692,39 +6713,83 @@ fn highlighted_text(text: &str, highlights: &[usize], accent: gpui::Hsla) -> gpu
     gpui::StyledText::new(text.to_string()).with_highlights(ranges)
 }
 
-/// Rewrite the `[colors]` section of config.toml to just the chosen preset,
-/// preserving the rest of the file's comments and formatting. Explicit color
-/// keys are dropped deliberately — they override presets, so leaving them
-/// would make the newly chosen theme a no-op.
-///
-/// With `variant` (`preset_dark` / `preset_light`, when following the
-/// system appearance) only that key changes and the rest of the block —
-/// `follow_system`, the other variant, any overrides — is kept.
-fn persist_preset(name: &str, variant: Option<&str>) -> Result<(), String> {
-    let path = config::config_path();
-    let text = std::fs::read_to_string(&path).unwrap_or_default();
-    let mut doc = text
-        .parse::<toml_edit::DocumentMut>()
-        .map_err(|e| format!("couldn't edit config: {e}"))?;
-    match variant {
-        Some(key) => {
-            if !doc.contains_table("colors") {
-                doc["colors"] = toml_edit::Item::Table(toml_edit::Table::new());
-            }
-            doc["colors"][key] = toml_edit::value(name);
-        }
-        None => {
-            let mut colors = toml_edit::Table::new();
-            colors["preset"] = toml_edit::value(name);
-            doc["colors"] = toml_edit::Item::Table(colors);
-        }
-    }
-    std::fs::write(&path, doc.to_string()).map_err(|e| format!("couldn't write config: {e}"))
+/// A preset's background and its first colors, for the theme lists.
+pub(crate) fn theme_swatches(preset: &str) -> gpui::Div {
+    let theme = Theme::from_config(&ColorsConfig {
+        preset: Some(preset.to_string()),
+        ..Default::default()
+    });
+    div()
+        .flex()
+        .flex_row()
+        .gap(px(2.0))
+        .items_center()
+        .child(
+            div()
+                .w(px(14.0))
+                .h(px(14.0))
+                .rounded_sm()
+                .bg(theme.background)
+                .border_1()
+                .border_color(theme.ansi[8]),
+        )
+        .children((1..7).map(|i| {
+            div()
+                .w(px(8.0))
+                .h(px(14.0))
+                .rounded_sm()
+                .bg(theme.ansi[i])
+        }))
 }
 
-/// Write the answer to the crash-reports question into config.toml, keeping
-/// the rest of the file as it is. The live reload then sees it: off stops a
-/// running copy at once, on waits for the next launch (see telemetry::init).
+/// The open terminal windows; the Settings window isn't one.
+pub fn terminal_windows(cx: &gpui::App) -> Vec<gpui::WindowHandle<OmniPTY>> {
+    cx.windows()
+        .into_iter()
+        .filter_map(|w| w.downcast())
+        .collect()
+}
+
+/// Open config.toml in `$EDITOR`, in the frontmost terminal window. `table`
+/// is a header to open it at, like `[keymap]`, commented out or not.
+pub fn open_config_file(table: Option<&'static str>, cx: &mut gpui::App) {
+    // Deferred: this runs from an action or a click, and the window it came
+    // from can't be updated again until that's done.
+    cx.defer(move |cx| {
+        let path = config::config_path();
+        let line = table.and_then(|table| {
+            let text = std::fs::read_to_string(&path).ok()?;
+            let at = text
+                .lines()
+                .position(|l| l.trim_start_matches(['#', ' ']).starts_with(table))?;
+            Some((at as u32 + 1, None))
+        });
+        let front = cx.window_stack().unwrap_or_default().into_iter();
+        let front = front.chain(cx.active_window()).find_map(|w| w.downcast());
+        let front = front.or_else(|| terminal_windows(cx).into_iter().next());
+        let opened = front.is_some_and(|w: gpui::WindowHandle<OmniPTY>| {
+            w.update(cx, |this, window, cx| {
+                window.activate_window();
+                let at_line = this.config.editor.open_at_line.clone();
+                let command =
+                    editor_command(&path, line, &this.shell_program(), at_line.as_deref());
+                this.run_at_prompt(command, window, cx);
+            })
+            .is_ok()
+        });
+        // No terminal window, so no shell to know `$EDITOR`. Only macOS gets
+        // here: elsewhere the app quits with its last terminal.
+        if !opened
+            && let Err(e) = std::process::Command::new("open")
+                .arg("-t")
+                .arg(&path)
+                .spawn()
+        {
+            eprintln!("omnipty: couldn't open {}: {e}", path.display());
+        }
+    });
+}
+
 /// Copy the `scripts/omnipty-cli` shim to `/usr/local/bin/omnipty`, behind
 /// the macOS admin password prompt. `Ok(None)`: the user cancelled it.
 #[cfg(target_os = "macos")]
@@ -6762,19 +6827,6 @@ fn install_cli() -> Result<Option<&'static str>, String> {
 #[cfg(not(target_os = "macos"))]
 fn install_cli() -> Result<Option<&'static str>, String> {
     Ok(Some("the omnipty command is already on your PATH"))
-}
-
-fn persist_crash_reports(enabled: bool) -> Result<(), String> {
-    let path = config::config_path();
-    let text = std::fs::read_to_string(&path).unwrap_or_default();
-    let mut doc = text
-        .parse::<toml_edit::DocumentMut>()
-        .map_err(|e| format!("couldn't edit config: {e}"))?;
-    if !doc.contains_table("crash_reports") {
-        doc["crash_reports"] = toml_edit::Item::Table(toml_edit::Table::new());
-    }
-    doc["crash_reports"]["enabled"] = toml_edit::value(enabled);
-    std::fs::write(&path, doc.to_string()).map_err(|e| format!("couldn't write config: {e}"))
 }
 
 /// What GPUI is asked for. On macOS the blur isn't GPUI's to do: see
@@ -6831,6 +6883,14 @@ fn set_window_blur(window: &Window, on: bool) {
     }
 }
 
+/// Terminal windows follow changes to `[keymap]`. With none open, nobody has:
+/// the first one to open again has to catch up.
+fn catch_up_keymap(config: &Config, cx: &mut gpui::App) {
+    if terminal_windows(cx).is_empty() {
+        keymap::install(&keymap::resolve(&config.keymap), cx);
+    }
+}
+
 /// Open an OmniPTY window: shared by startup and the NewWindow action.
 /// `command` is the `-e` program for the first pane, only ever set for the
 /// window a launch opens; windows made from inside the app get a shell.
@@ -6846,6 +6906,7 @@ pub fn open_omnipty_window(
     command: Option<Vec<String>>,
     cx: &mut gpui::App,
 ) {
+    catch_up_keymap(&config, cx);
     let restore = command.is_none();
     let window_background = window_background(config.window.opacity < 1.0, config.window.blur);
 
@@ -6952,10 +7013,8 @@ impl Render for OmniPTY {
             self.save_bounds_debounced(bounds, cx);
         }
 
-        let status_bar = self
-            .status_bar_override
-            .unwrap_or(self.config.status_bar.enabled);
-        let tab_bar = self.tab_bar_override.unwrap_or(self.config.tabs.enabled);
+        let status_bar = self.status_bar_shown();
+        let tab_bar = self.tab_bar_shown();
         let bar_on_top = self.config.status_bar.position == StatusBarPosition::Top;
 
         // Linux: the drawer pads its header for the ☰ menu button only
@@ -7182,20 +7241,15 @@ impl Render for OmniPTY {
             .on_action(|_: &Zoom, window, _cx| window.zoom_window())
             .on_action(|_: &ToggleFullscreen, window, _cx| window.toggle_fullscreen())
             .on_action(cx.listener(|this, _: &ToggleStatusBar, _w, cx| {
-                let current = this
-                    .status_bar_override
-                    .unwrap_or(this.config.status_bar.enabled);
-                this.status_bar_override = Some(!current);
+                this.status_bar_override = Some(!this.status_bar_shown());
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &ToggleTabBar, _w, cx| {
-                let current = this.tab_bar_override.unwrap_or(this.config.tabs.enabled);
-                this.tab_bar_override = Some(!current);
+                this.tab_bar_override = Some(!this.tab_bar_shown());
                 cx.notify();
             }))
-            .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
-                let command = edit_file_command(&config::config_path(), &this.shell_program());
-                this.run_at_prompt(command, window, cx);
+            .on_action(cx.listener(|this, _: &ToggleMinimalist, window, cx| {
+                this.toggle_minimalist(window, cx);
             }))
             .on_action(cx.listener(|this, _: &SelectTheme, window, cx| {
                 this.open_theme_picker(window, cx);
@@ -7912,5 +7966,34 @@ mod edit_command_tests {
                 "{delegated} cannot parse the snippet and must go through /bin/sh"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod keymap_tests {
+    use super::*;
+
+    #[gpui::test]
+    fn the_first_window_to_open_again_brings_its_keys(cx: &mut gpui::TestAppContext) {
+        let config = |text| toml::from_str::<Config>(text).unwrap();
+        let bound = |cx: &gpui::App, keys: &str| {
+            let key = gpui::Keystroke::parse(keys).unwrap();
+            let keymap = cx.key_bindings();
+            let keymap = keymap.borrow();
+            keymap
+                .bindings()
+                .any(|b| b.match_keystrokes(std::slice::from_ref(&key)) == Some(false))
+        };
+        cx.update(|cx| {
+            let before = config("[keymap]\n\"ctrl-alt-j\" = \"app::palette\"");
+            keymap::install(&keymap::resolve(&before.keymap), cx);
+            assert!(bound(cx, "ctrl-alt-j"));
+
+            // Edited while no window was open.
+            let after = config("[keymap]\n\"ctrl-alt-k\" = \"app::palette\"");
+            catch_up_keymap(&after, cx);
+            assert!(bound(cx, "ctrl-alt-k"));
+            assert!(!bound(cx, "ctrl-alt-j"), "the old key is let go");
+        });
     }
 }

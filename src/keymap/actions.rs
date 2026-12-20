@@ -20,7 +20,8 @@ omnipty_actions! {
     Quit            => "app::quit",              "Quit OmniPTY",              "Application", ["exit"], Root;
     QuitAndEndSessions => "app::quit_end_sessions", "Quit and End Sessions",   "Application", ["exit", "kill server", "stop shells"], Root;
     About           => "app::about",             "About OmniPTY",             "Application", [], Root;
-    OpenSettings    => "app::settings",          "Open Settings",           "Application", ["config", "preferences"], Root;
+    OpenSettings    => "app::settings",          "Open Settings",           "Application", ["config", "preferences", "options"], Root;
+    OpenSettingsFile => "app::settings_file",    "Open Settings File",      "Application", ["config.toml", "edit config"], Root;
     SelectTheme     => "app::select_theme",      "Select Theme",            "Application", ["colors", "preset"], Root;
     CommandPalette  => "app::palette",           "Command Palette",         "Application", ["commands"], Root;
     FileFinder      => "app::file_finder",       "Find File",               "Application", ["fuzzy", "open", "cmd-p"], Root;
@@ -34,6 +35,7 @@ omnipty_actions! {
     InstallUpdate   => "app::install_update",    "Install Downloaded Update", "Application", [], Root;
     ToggleStatusBar => "app::toggle_status_bar", "Toggle Status Bar",       "Application", [], Root;
     ToggleTabBar    => "app::toggle_tab_bar",    "Toggle Tab Bar",          "Application", ["hide tabs", "show tabs"], Root;
+    ToggleMinimalist => "app::toggle_minimalist", "Toggle Minimalist View",  "Application", ["zen", "focus mode", "distraction free", "hide bars"], Root;
     InstallCli      => "app::install_cli",       "Install omnipty CLI",     "Application", ["command line", "shell command", "path"], Root;
     ShowAppMenu     => "app::menu",              "Show App Menu",           "Application", ["hamburger", "menu bar"], Root;
 

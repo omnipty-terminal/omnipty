@@ -70,6 +70,9 @@ raw-window-handle = "0.6"
 minisign-verify = "0.3"
 
 [dev-dependencies]
+# Windows without a screen, for the Settings window's tests. Tests get a gpui
+# build of their own for it; `cargo build` and releases don't change.
+gpui = { version = "=0.2.2", features = ["test-support"] }
 # update.rs compiles its signature check under `cfg(test)` on every OS, so the
 # Linux test build needs the crate too (it stays out of Linux release builds).
 minisign-verify = "0.3"

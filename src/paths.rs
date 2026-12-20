@@ -21,9 +21,47 @@ fn home() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("/"))
 }
 
+/// A test's own directory, deleted when it's dropped.
+#[cfg(test)]
+pub struct TempDir(pub PathBuf);
+
+#[cfg(test)]
+impl TempDir {
+    pub fn new(name: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("omnipty-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        Self(dir)
+    }
+}
+
+#[cfg(test)]
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        // A shell on its way out can still be writing its history in here.
+        for _ in 0..20 {
+            let _ = std::fs::remove_dir_all(&self.0);
+            if !self.0.exists() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Stands in for the user's own config. Per thread, as tests are.
+    pub static TEST_CONFIG: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+}
+
 /// `~/.config/omnipty/config.toml`, or the `OMNIPTY_CONFIG` override
 /// (`OXIDE_CONFIG` still works).
 pub fn config_path() -> PathBuf {
+    #[cfg(test)]
+    if let Some(path) = TEST_CONFIG.with_borrow(Clone::clone) {
+        return path;
+    }
     if let Some(p) = std::env::var_os("OMNIPTY_CONFIG").or_else(|| std::env::var_os("OXIDE_CONFIG")) {
         return PathBuf::from(p);
     }

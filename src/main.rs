@@ -13,6 +13,7 @@ mod panes;
 mod paths;
 mod prompt;
 mod server;
+mod settings;
 mod startup;
 mod telemetry;
 mod terminal;
@@ -109,6 +110,7 @@ pub(crate) fn menus() -> Vec<Menu> {
                 MenuItem::action("Focus File Tree", FocusTree),
                 MenuItem::action("Toggle Status Bar", ToggleStatusBar),
                 MenuItem::action("Toggle Tab Bar", ToggleTabBar),
+                MenuItem::action("Toggle Minimalist View", ToggleMinimalist),
                 MenuItem::separator(),
                 MenuItem::action("Increase Font Size", FontIncrease),
                 MenuItem::action("Decrease Font Size", FontDecrease),
@@ -261,10 +263,28 @@ fn main() {
         // OmniPTY is frontmost.
         notifications::init();
 
-        // On Linux, closing the last window quits, and GPUI does that itself.
-        // Don't call `cx.quit()` from `on_window_closed`: on X11 the window
-        // manager's close runs that with GPUI's client state borrowed, and
-        // quitting borrows it again, which panics.
+        // Linux has no Dock to reopen from, and a windowless process is
+        // just a stray one under a tiling WM: closing the last window quits.
+        // GPUI does that itself once no window is left; this covers the
+        // Settings window, which alone isn't a reason to stay.
+        if cfg!(target_os = "linux") {
+            cx.on_window_closed(|cx| {
+                // Don't call `cx.quit()` from here: on X11 the window
+                // manager's close runs this with GPUI's client state
+                // borrowed, and quitting borrows it again, which panics.
+                // A task runs after that borrow is gone.
+                cx.spawn(async move |cx| {
+                    cx.update(|cx| {
+                        if app::terminal_windows(cx).is_empty() {
+                            cx.quit();
+                        }
+                    })
+                    .ok();
+                })
+                .detach();
+            })
+            .detach();
+        }
 
         // Bundle the default font so a machine with no Nerd Font installed
         // still gets crisp monospace and every powerline/tree glyph. GPUI
@@ -311,13 +331,17 @@ fn main() {
         cx.on_action(|_: &About, cx| cx.open_url(WEBSITE_URL));
         // App-level fallback: with no windows open there is no element tree to
         // dispatch to, so the window-scoped handler cannot run. Without this,
-        // closing the last window strands the app with a dead File menu.
+        // closing the last window strands the app with a dead File menu. A
+        // terminal window handles the action itself and it stops there, so
+        // this only runs with no window, or the Settings window, in front.
         cx.on_action(|_: &NewWindow, cx| {
-            if cx.windows().is_empty() {
-                let (config, error) = config::load();
-                app::open_omnipty_window(config, error, None, None, cx);
-            }
+            let (config, error) = config::load();
+            app::open_omnipty_window(config, error, None, None, cx);
         });
+        // App-level rather than the window's, so both work from the menu bar
+        // with no window open.
+        cx.on_action(|_: &OpenSettings, cx| settings::open(cx));
+        cx.on_action(|_: &OpenSettingsFile, cx| app::open_config_file(None, cx));
         cx.on_action(|_: &OpenHelp, cx| cx.open_url(&format!("{WEBSITE_URL}/docs/")));
         cx.on_action(|_: &ReportIssue, cx| cx.open_url(&telemetry::issue_url()));
 
