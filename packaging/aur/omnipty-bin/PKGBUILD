@@ -5,7 +5,7 @@
 # the URL and the checksum after each release; regenerate .SRCINFO with
 # `makepkg --printsrcinfo > .SRCINFO` before pushing to the AUR.
 pkgname=omnipty-bin
-pkgver=0.10.2
+pkgver=0.10.3
 pkgrel=1
 pkgdesc="A native, GPU-rendered terminal emulator with a vim-driven file tree drawer, splits and workspaces"
 arch=('x86_64')
@@ -23,7 +23,7 @@ provides=('omnipty')
 conflicts=('omnipty' 'oxide-terminal-bin')
 replaces=('oxide-terminal-bin')
 source=("https://downloads.omnipty.com/omnipty/${pkgver}/omnipty-${pkgver}-linux-x86_64.tar.gz")
-sha256sums=('6354b2fc82aa5d3fdf89d47e0b31d6db0537643247fc73ac30d4c778e180d035')
+sha256sums=('878376cc29a2430085f91d72f24055da0073d4060f966b43b0e95a901cb74b06')
 
 package() {
   cd "omnipty-${pkgver}-linux-x86_64"
