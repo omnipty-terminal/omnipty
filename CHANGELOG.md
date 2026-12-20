@@ -58,6 +58,12 @@ write for users: what changed and why it matters, not which files moved.
 - **An absurdly long duration in the config no longer crashes OmniPTY.** A
   `min_duration` or `startup_timeout` too big to represent is now reported
   like any other config error.
+### Changed
+
+- **Crash reports on Linux name the graphics card and driver.** A crash in
+  the drawing code can't be tracked down without knowing which driver it
+  happened on. As before, reports are only sent if you turned them on, and
+  nothing in them identifies you.
 
 ## [0.10.2] - 2026-12-17
 

@@ -929,6 +929,9 @@ impl OmniPTY {
             this.expire_toast(id, 20, cx);
         }
         this.ask_about_crash_reports();
+        if let Some(gpu) = window.gpu_specs() {
+            crate::telemetry::gpu(&gpu);
+        }
         if let Some(report) = crate::telemetry::crash_notice() {
             let id = this.push_toast(
                 ToastKind::Info,

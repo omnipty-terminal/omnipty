@@ -162,7 +162,22 @@ pub fn report_once(what: &'static str, detail: impl Display) {
 
 /// A tag on every report from now on.
 pub fn tag(key: &str, value: impl ToString) {
+    // Sentry drops a tag whose value has a newline or runs past 200
+    // characters, and a driver's description of itself is free text.
+    let value = value.to_string().replace('\n', " ");
+    let value: String = value.chars().take(200).collect();
     Hub::main().configure_scope(|scope| scope.set_tag(key, value));
+}
+
+/// The graphics card and driver drawing the windows. A crash inside the
+/// renderer (RUST-9, a lost Vulkan surface) can't be read without them.
+/// GPUI only knows on Linux.
+pub fn gpu(specs: &gpui::GpuSpecs) {
+    tag("gpu", &specs.device_name);
+    tag(
+        "gpu_driver",
+        format!("{} {}", specs.driver_name, specs.driver_info).trim(),
+    );
 }
 
 /// The first launch after an update, for counting how updates land.
