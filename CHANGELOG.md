@@ -11,6 +11,8 @@ write for users: what changed and why it matters, not which files moved.
 
 ## [Unreleased]
 
+## [0.10.3] - 2026-12-20
+
 ### Added
 
 - **A Settings window.** `cmd-,` (`ctrl-,` on Linux), or OmniPTY → Settings…,
