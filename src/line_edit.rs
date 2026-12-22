@@ -281,7 +281,7 @@ mod tests {
     use super::*;
 
     fn key(s: &str) -> Keystroke {
-        let mut ks = Keystroke::parse(s).unwrap();
+        let mut ks = crate::keymap::resolve::parse_keystroke(s).unwrap();
         if ks.key.chars().count() == 1 && !ks.modifiers.control && !ks.modifiers.platform {
             ks.key_char = Some(ks.key.clone());
         }

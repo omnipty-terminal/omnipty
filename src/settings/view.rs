@@ -11,7 +11,7 @@ use gpui::prelude::FluentBuilder;
 use gpui::{
     Bounds, ClipboardItem, Context, Div, FocusHandle, InteractiveElement, IntoElement,
     KeyDownEvent, MouseButton, MouseExitEvent, ParentElement, Pixels, Render, ScrollHandle,
-    SharedString, StatefulInteractiveElement, Styled, Subscription, UniformListScrollHandle,
+    SharedString, StatefulInteractiveElement, Styled, Subscription, Task, UniformListScrollHandle,
     Window, canvas, div, point, px,
 };
 use toml_edit::DocumentMut;
@@ -145,22 +145,26 @@ pub struct SettingsView {
     scroll: ScrollHandle,
 
     _watcher: Option<config::ConfigWatcher>,
+    _watch_task: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
 
 impl SettingsView {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut watcher = None;
+        let mut watch_task = None;
         if let Some((w, mut rx)) = config::watch() {
             watcher = Some(w);
-            cx.spawn(async move |this, cx| {
+            // Kept, not detached: GPUI 0.3 requires a foreground task to be
+            // dropped on the main thread, and the watcher's thread would
+            // otherwise drop it after the view is gone.
+            watch_task = Some(cx.spawn(async move |this, cx| {
                 while let Some(()) = rx.next().await {
                     if this.update(cx, |this, cx| this.reload(cx)).is_err() {
                         break;
                     }
                 }
-            })
-            .detach();
+            }));
         }
 
         let mut subscriptions = vec![
@@ -204,7 +208,7 @@ impl SettingsView {
         }
 
         let focus = cx.focus_handle();
-        window.focus(&focus);
+        window.focus(&focus, cx);
         let path = config::config_path();
         if !path.exists() {
             // Writes the default one, as a launch would.
@@ -231,6 +235,7 @@ impl SettingsView {
             bounds: Rc::default(),
             scroll: ScrollHandle::new(),
             _watcher: watcher,
+            _watch_task: watch_task,
             _subscriptions: subscriptions,
         };
         this.adopt(Config::default(), cx);

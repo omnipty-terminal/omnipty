@@ -9,8 +9,8 @@ use alacritty_terminal::vte::ansi::{Color as AnsiColor, CursorShape, NamedColor}
 use gpui::{
     App, BorderStyle, Bounds, ContentMask, Corners, DispatchPhase, Element, ElementId, Entity,
     Font, FontFallbacks, FontStyle, FontWeight, GlobalElementId, Hsla, InspectorElementId,
-    IntoElement, LayoutId, LineLayout, MouseButton, MouseMoveEvent, MouseUpEvent, PaintQuad,
-    Pixels, Point, RenderImage, ShapedLine, SharedString, StrikethroughStyle, Style, TextRun,
+    LayoutId, LineLayout, MouseButton, MouseMoveEvent, MouseUpEvent, PaintQuad,
+    Pixels, Point, RenderImage, ShapedLine, SharedString, StrikethroughStyle, Style, TextAlign, TextRun,
     UnderlineStyle, Window, fill, point, px, quad, relative, size,
 };
 
@@ -82,14 +82,6 @@ pub struct TerminalElement {
 impl TerminalElement {
     pub fn new(pane: Entity<TerminalPane>, focused: bool) -> Self {
         Self { pane, focused }
-    }
-}
-
-impl IntoElement for TerminalElement {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
     }
 }
 
@@ -173,7 +165,7 @@ impl Element for TerminalElement {
             let mask = Some(ContentMask { bounds: image.clip });
             window.with_content_mask(mask, |window| {
                 window
-                    .paint_image(image.bounds, Corners::default(), image.image, 0, false)
+                    .paint_image(image.bounds, image.bounds, Corners::default(), image.image, 0, false)
                     .ok();
             });
         }
@@ -186,7 +178,7 @@ impl Element for TerminalElement {
                 layout.origin.x,
                 layout.origin.y + px(*row as f32 * layout.cell_height),
             );
-            line.paint(origin, line_height, window, cx).ok();
+            line.paint(origin, line_height, TextAlign::Left, None, window, cx).ok();
         }
         if let Some(cursor) = &layout.cursor {
             match cursor.shape {
@@ -194,7 +186,14 @@ impl Element for TerminalElement {
                     window.paint_quad(fill(cursor.bounds, cursor.color));
                     if let Some(glyph) = &cursor.glyph {
                         glyph
-                            .paint(cursor.bounds.origin, cursor.bounds.size.height, window, cx)
+                            .paint(
+                                cursor.bounds.origin,
+                                cursor.bounds.size.height,
+                                TextAlign::Left,
+                                None,
+                                window,
+                                cx,
+                            )
                             .ok();
                     }
                 }
@@ -790,7 +789,7 @@ fn shape_row(
     theme: &Theme,
     font_size: Pixels,
     cell_width: f32,
-    text_system: &std::sync::Arc<gpui::WindowTextSystem>,
+    text_system: &std::rc::Rc<gpui::WindowTextSystem>,
     selection: Option<&SelectionRange>,
     line: alacritty_terminal::index::Line,
 ) -> Option<ShapedLine> {
@@ -976,14 +975,26 @@ fn snap_to_grid(line: &mut ShapedLine, cells: &[(usize, usize)], cols: usize, ce
         // Already on the grid, the usual case: keep the shared layout.
         return;
     }
-    let mut runs = line.runs.clone();
-    for (glyph, x) in runs
-        .iter_mut()
-        .flat_map(|run| run.glyphs.iter_mut())
-        .zip(xs)
-    {
-        glyph.position.x = px(x);
-    }
+    // GPUI 0.3's ShapedGlyphs can't be edited in place: rebuild each run.
+    let mut xs = xs.into_iter();
+    let runs: Vec<gpui::ShapedRun> = line
+        .runs
+        .iter()
+        .map(|run| gpui::ShapedRun {
+            font_id: run.font_id,
+            glyphs: run
+                .glyphs
+                .iter()
+                .map(|glyph| {
+                    let mut glyph = glyph.clone();
+                    if let Some(x) = xs.next() {
+                        glyph.position.x = px(x);
+                    }
+                    glyph
+                })
+                .collect(),
+        })
+        .collect();
     let layout = LineLayout {
         font_size: line.font_size,
         width: px(cols as f32 * cell_width),

@@ -21,7 +21,7 @@ mod tree;
 mod update;
 mod workspaces;
 
-use gpui::{App, Application, Menu, MenuItem, SystemMenuType};
+use gpui::{App, Menu, MenuItem, SystemMenuType};
 
 use crate::keymap::actions::*;
 
@@ -58,11 +58,13 @@ pub(crate) fn menus() -> Vec<Menu> {
     ]);
     vec![
         Menu {
+            disabled: false,
             // The first menu takes the app's name in the menu bar.
             name: "OmniPTY".into(),
             items: omnipty,
         },
         Menu {
+            disabled: false,
             name: "File".into(),
             items: vec![
                 MenuItem::action("New Tab", NewTab),
@@ -84,6 +86,7 @@ pub(crate) fn menus() -> Vec<Menu> {
             ],
         },
         Menu {
+            disabled: false,
             name: "Edit".into(),
             items: vec![
                 MenuItem::action("Copy", Copy),
@@ -101,6 +104,7 @@ pub(crate) fn menus() -> Vec<Menu> {
             ],
         },
         Menu {
+            disabled: false,
             name: "View".into(),
             items: vec![
                 MenuItem::action("Command Palette…", CommandPalette),
@@ -122,6 +126,7 @@ pub(crate) fn menus() -> Vec<Menu> {
             ],
         },
         Menu {
+            disabled: false,
             name: "Window".into(),
             items: vec![
                 MenuItem::action("Minimize", Minimize),
@@ -139,6 +144,7 @@ pub(crate) fn menus() -> Vec<Menu> {
             ],
         },
         Menu {
+            disabled: false,
             name: "Help".into(),
             items: vec![
                 MenuItem::action("OmniPTY Help", OpenHelp),
@@ -229,7 +235,7 @@ fn main() {
 
     // Closing the last window leaves OmniPTY running, the way most macOS apps
     // behave; clicking the Dock icon brings a fresh window back. cmd-q quits.
-    let app = without_xim(Application::new);
+    let app = without_xim(gpui_platform::application);
     // AppKit only delivers this when the app has no open windows, so there is
     // nothing further to check — a closed handle can linger in cx.windows().
     app.on_reopen(|cx| {
@@ -268,7 +274,7 @@ fn main() {
         // GPUI does that itself once no window is left; this covers the
         // Settings window, which alone isn't a reason to stay.
         if cfg!(target_os = "linux") {
-            cx.on_window_closed(|cx| {
+            cx.on_window_closed(|cx, _closed| {
                 // Don't call `cx.quit()` from here: on X11 the window
                 // manager's close runs this with GPUI's client state
                 // borrowed, and quitting borrows it again, which panics.
@@ -278,8 +284,7 @@ fn main() {
                         if app::terminal_windows(cx).is_empty() {
                             cx.quit();
                         }
-                    })
-                    .ok();
+                    });
                 })
                 .detach();
             })
@@ -312,7 +317,8 @@ fn main() {
 
         // Defaults merged with the user's [keymap]; bad entries are skipped
         // here and reported in the window banner by `OmniPTY::new`.
-        cx.bind_keys(keymap::resolve(&config.keymap).bindings());
+        let bindings = keymap::resolve(&config.keymap).bindings(cx);
+        cx.bind_keys(bindings);
 
         // App-level actions (no window required).
         // Plain quit leaves pinned workspaces' shells running in the session
@@ -357,8 +363,7 @@ fn main() {
                 cx.update(|cx| {
                     let (config, error) = config::load();
                     app::open_omnipty_window(config, error, Some(dir), None, cx);
-                })
-                .ok();
+                });
             }
         })
         .detach();
@@ -386,8 +391,7 @@ fn main() {
                             break;
                         }
                     }
-                })
-                .ok();
+                });
             }
         })
         .detach();

@@ -9,7 +9,20 @@
 use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 
-use gpui::{DummyKeyboardMapper, KeyBinding, KeyBindingContextPredicate, Keystroke};
+use gpui::{App, InvalidKeystrokeError, KeyBinding, KeyBindingContextPredicate, Keystroke, OperatingSystem};
+
+/// The OS whose modifier spelling keymap text uses. GPUI 0.3 only accepts
+/// `&'static str` in `Keystroke::parse`; text from config goes through here.
+pub const HOST_OS: OperatingSystem = if cfg!(target_os = "macos") {
+    OperatingSystem::Mac
+} else {
+    OperatingSystem::Linux
+};
+
+/// Parse one keystroke from runtime text (config, tests).
+pub fn parse_keystroke(source: &str) -> Result<Keystroke, InvalidKeystrokeError> {
+    Keystroke::parse_with_os(source, HOST_OS)
+}
 
 use super::default::defaults;
 use super::registry;
@@ -85,7 +98,7 @@ pub struct ResolvedKeymap {
 impl ResolvedKeymap {
     /// The GPUI bindings to install. Built fresh each call — `KeyBinding`
     /// isn't `Clone`-cheap and the app binds once per resolve.
-    pub fn bindings(&self) -> Vec<KeyBinding> {
+    pub fn bindings(&self, cx: &App) -> Vec<KeyBinding> {
         let mut predicates: HashMap<KeyCtx, Rc<KeyBindingContextPredicate>> = HashMap::new();
         self.entries
             .iter()
@@ -106,7 +119,7 @@ impl ResolvedKeymap {
                     Some(predicate),
                     false,
                     None,
-                    &DummyKeyboardMapper,
+                    cx,
                 )
                 .ok()
             })
@@ -133,7 +146,7 @@ pub fn normalise_keys(keys: &str) -> Result<(String, Vec<Keystroke>), String> {
     let mut parsed = Vec::new();
     for token in keys.split_whitespace() {
         let ks =
-            Keystroke::parse(token).map_err(|_| format!("can't parse keystroke \"{keys}\""))?;
+            parse_keystroke(token).map_err(|_| format!("can't parse keystroke \"{keys}\""))?;
         parsed.push(ks);
     }
     if parsed.is_empty() {
@@ -141,7 +154,7 @@ pub fn normalise_keys(keys: &str) -> Result<(String, Vec<Keystroke>), String> {
     }
     let text = parsed
         .iter()
-        .map(|k| k.unparse())
+        .map(|k| k.unparse(HOST_OS))
         .collect::<Vec<_>>()
         .join(" ");
     Ok((text, parsed))
@@ -274,7 +287,7 @@ fn pretty_key_name(key: &str, modified: bool) -> String {
 fn pretty_keys_mac(keys: &str) -> String {
     keys.split_whitespace()
         .map(|token| {
-            let Ok(ks) = Keystroke::parse(token) else {
+            let Ok(ks) = parse_keystroke(token) else {
                 return token.to_string();
             };
             let mut out = String::new();
@@ -308,7 +321,7 @@ fn pretty_keys_mac(keys: &str) -> String {
 fn pretty_keys_linux(keys: &str) -> String {
     keys.split_whitespace()
         .map(|token| {
-            let Ok(ks) = Keystroke::parse(token) else {
+            let Ok(ks) = parse_keystroke(token) else {
                 return token.to_string();
             };
             let m = ks.modifiers;
@@ -365,12 +378,12 @@ mod tests {
         }
     }
 
-    #[test]
-    fn defaults_resolve_cleanly() {
+    #[gpui::test]
+    fn defaults_resolve_cleanly(cx: &mut gpui::TestAppContext) {
         let r = resolve(&KeymapConfig::default());
         assert!(r.errors.is_empty(), "{:?}", r.errors);
         assert_eq!(r.entries.len(), defaults().count());
-        assert_eq!(r.bindings().len(), defaults().count());
+        assert_eq!(cx.update(|cx| r.bindings(cx).len()), defaults().count());
         assert!(has(&r, palette_keys(), "app::palette", KeyCtx::Root));
     }
 

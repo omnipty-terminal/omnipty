@@ -32,7 +32,7 @@ use gpui::prelude::FluentBuilder;
 use gpui::{
     App, Bounds, ClipboardItem, Context, EventEmitter, ExternalPaths, FocusHandle, Focusable,
     InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, ParentElement, Pixels, Render, ScrollDelta, ScrollWheelEvent, ShapedLine, Styled,
+    MouseUpEvent, ParentElement, Pixels, Render, ScrollDelta, ScrollEvent, ShapedLine, Styled,
     Window, div,
 };
 
@@ -217,9 +217,9 @@ enum StartupPhase {
 /// The last command start decides, and an end means nothing is running.
 fn reattach_step(running: Option<bool>, kind: &MarkerKind, startup: &str) -> Option<bool> {
     match kind {
-        MarkerKind::CommandStart { cmdline } => cmdline
-            .as_deref()
-            .map(|c| c.trim() == startup.trim()),
+        MarkerKind::CommandStart { cmdline } => {
+            cmdline.as_deref().map(|c| c.trim() == startup.trim())
+        }
         MarkerKind::CommandEnd { .. } => Some(false),
         _ => running,
     }
@@ -2609,7 +2609,7 @@ impl TerminalPane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        window.focus(&self.focus_handle);
+        window.focus(&self.focus_handle, cx);
         let Some((point, side, col, row)) = self.grid_point(event.position) else {
             return;
         };
@@ -2854,7 +2854,7 @@ impl TerminalPane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        window.focus(&self.focus_handle);
+        window.focus(&self.focus_handle, cx);
         if let Some((_, _, col, row)) = self.grid_point(event.position)
             && self.mouse_mode_active(event.modifiers.shift)
         {
@@ -2869,7 +2869,7 @@ impl TerminalPane {
 
     fn on_scroll_wheel(
         &mut self,
-        event: &ScrollWheelEvent,
+        event: &ScrollEvent,
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -3069,7 +3069,7 @@ impl Render for TerminalPane {
             .on_mouse_down(MouseButton::Middle, cx.listener(Self::on_middle_click))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
-            .on_scroll_wheel(cx.listener(Self::on_scroll_wheel))
+            .on_scroll(cx.listener(Self::on_scroll_wheel))
             .on_modifiers_changed(
                 cx.listener(|this, ev: &gpui::ModifiersChangedEvent, _w, cx| {
                     if !open_modifier(&ev.modifiers) && this.hover.is_some() {
@@ -3083,7 +3083,7 @@ impl Render for TerminalPane {
             // Files dropped from Finder, or dragged out of the tree, land at
             // the prompt as quoted paths.
             .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
-                window.focus(&this.focus_handle);
+                window.focus(&this.focus_handle, cx);
                 for path in paths.paths() {
                     this.insert_path(path, true, cx);
                 }
@@ -3091,7 +3091,7 @@ impl Render for TerminalPane {
             }))
             .on_drop(
                 cx.listener(|this, drag: &crate::tree::TreeDrag, window, cx| {
-                    window.focus(&this.focus_handle);
+                    window.focus(&this.focus_handle, cx);
                     this.insert_path(&drag.path, false, cx);
                     cx.notify();
                 }),
@@ -3389,7 +3389,11 @@ mod reattach_tests {
     #[test]
     fn the_last_command_start_decides_whether_startup_is_running() {
         let end = MarkerKind::CommandEnd { exit: Some(0) };
-        assert_eq!(replay(&[]), None, "nothing seen: fall back to the foreground");
+        assert_eq!(
+            replay(&[]),
+            None,
+            "nothing seen: fall back to the foreground"
+        );
         assert_eq!(replay(&[start("npm run dev ")]), Some(true));
         assert_eq!(replay(&[start("npm run dev"), end.clone()]), Some(false));
         assert_eq!(

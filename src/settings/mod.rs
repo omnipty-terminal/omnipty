@@ -63,7 +63,10 @@ fn open_window(cx: &mut App) {
         },
         |window, cx| cx.new(|cx| SettingsView::new(window, cx)),
     );
-    if let Err(e) = opened {
-        eprintln!("omnipty: couldn't open the Settings window: {e}");
-    }
+    cx.spawn(async move |_| {
+        if let Err(e) = opened.await {
+            eprintln!("omnipty: couldn't open the Settings window: {e}");
+        }
+    })
+    .detach();
 }

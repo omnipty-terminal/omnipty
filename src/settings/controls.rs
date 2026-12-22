@@ -409,7 +409,7 @@ impl SettingsView {
                     .collect()
             }),
         )
-        .track_scroll(menu.scroll.clone())
+        .track_scroll(&menu.scroll)
         .h(px(MENU_ROW * rows as f32));
         let panel = div()
             .occlude()
