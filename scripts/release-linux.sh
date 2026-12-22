@@ -55,10 +55,13 @@ if [[ -z "${NO_UPLOAD:-}" ]]; then
     echo "error: wrangler isn't logged in (npx wrangler login)" >&2
     exit 1
   fi
-  gh release view "$TAG" >/dev/null 2>&1 || {
-    echo "error: release $TAG doesn't exist yet — run release.sh on the Mac first." >&2
+  # gh's own words: "release not found" means release.sh hasn't run on the
+  # Mac; anything else (not logged in, wrong repo, no network) is this box.
+  if ! gh_error=$(gh release view "$TAG" 2>&1 >/dev/null); then
+    echo "error: gh can't see release $TAG: $gh_error" >&2
+    echo "       'release not found': run release.sh on the Mac first. Otherwise: gh auth status" >&2
     exit 1
-  }
+  fi
   # The Mac side writes the manifest; this script only adds to it.
   # Query string: keep a miss off Cloudflare's cache (see remote_size below).
   curl -fsS "$DOWNLOADS/releases/$VERSION.json?check=$RANDOM$RANDOM" -o "target/manifest-$VERSION.json" || {
