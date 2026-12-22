@@ -112,6 +112,13 @@ while simultaneously catching potential errors instantly as they occur and relea
 | 2 | Add Sentry for Error/Crash reporting | ✅ |
 | 3 | Global workspace/tab/pane name search and jump-to | ✅ |
 | 4 | Windows port | 🧪 [Closed beta](https://beta.omnipty.com) |
+| 5 | Add a settings window | ✅ |
+| 6 | Update gpui to v 0.3.0 | 🛠️ |
+| 7 | Kitty keyboard protocol & IME text input | ❌ |
+| 8 | `omnipty attach` - session attaching over ssh | ❌ |
+| 9 | Configurable status bar - status bar segments | ❌ |
+| 10 | Custom theme files | ❌ |
+| 11 | Deeper fish & Nushell integration | ❌ |
 
 As OmniPTY grows, so will this list. It is also non-inclusive, so there may be smaller feature adds and fixes not listed here.
 
