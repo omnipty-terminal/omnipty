@@ -6,10 +6,18 @@
 //! everything else still binds. The caller shows the collected messages in
 //! one banner.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 
-use gpui::{App, InvalidKeystrokeError, KeyBinding, KeyBindingContextPredicate, Keystroke, OperatingSystem};
+use gpui::{
+    Action, App, InvalidKeystrokeError, KeyBinding, KeyBindingContextPredicate, Keystroke,
+    OperatingSystem,
+};
+
+// Bound to the first key of every chord by `ResolvedKeymap::bindings`. In a
+// namespace of its own, outside the registry (which covers all of `omnipty`):
+// it isn't something to run from the palette or the config.
+gpui::actions!(omnipty_keymap, [ChordPrefix]);
 
 /// The OS whose modifier spelling keymap text uses. GPUI 0.3 only accepts
 /// `&'static str` in `Keystroke::parse`; text from config goes through here.
@@ -100,30 +108,38 @@ impl ResolvedKeymap {
     /// isn't `Clone`-cheap and the app binds once per resolve.
     pub fn bindings(&self, cx: &App) -> Vec<KeyBinding> {
         let mut predicates: HashMap<KeyCtx, Rc<KeyBindingContextPredicate>> = HashMap::new();
-        self.entries
+        let mut load = |keys: &str, action: Box<dyn Action>, ctx: KeyCtx| {
+            let predicate = predicates
+                .entry(ctx)
+                .or_insert_with(|| {
+                    Rc::new(
+                        KeyBindingContextPredicate::parse(ctx.gpui_name())
+                            .expect("static context name"),
+                    )
+                })
+                .clone();
+            KeyBinding::load(keys, action, Some(predicate), false, None, cx).ok()
+        };
+        // GPUI 0.3 only gives up on a chord after a second when the keys
+        // pressed so far are bound themselves; otherwise it holds them until
+        // the next key, so a lone ctrl-w would never reach the shell and
+        // `ctrl-w` then `q` typed minutes apart would close the pane. Nothing
+        // handles `ChordPrefix`, so when the second is up the key goes to
+        // whatever has focus. These go first: a binding added after a chord
+        // would win over it and the chord could never be completed.
+        let mut prefixes = HashSet::new();
+        let mut bindings: Vec<KeyBinding> = self
+            .entries
             .iter()
-            .filter_map(|e| {
-                let meta = registry::by_id(e.action)?;
-                let predicate = predicates
-                    .entry(e.ctx)
-                    .or_insert_with(|| {
-                        Rc::new(
-                            KeyBindingContextPredicate::parse(e.ctx.gpui_name())
-                                .expect("static context name"),
-                        )
-                    })
-                    .clone();
-                KeyBinding::load(
-                    &e.keys,
-                    (meta.build)(),
-                    Some(predicate),
-                    false,
-                    None,
-                    cx,
-                )
-                .ok()
-            })
-            .collect()
+            .filter_map(|e| Some((e.keys.split_once(' ')?.0, e.ctx)))
+            .filter(|prefix| prefixes.insert(*prefix))
+            .filter_map(|(keys, ctx)| load(keys, Box::new(ChordPrefix), ctx))
+            .collect();
+        bindings.extend(self.entries.iter().filter_map(|e| {
+            let meta = registry::by_id(e.action)?;
+            load(&e.keys, (meta.build)(), e.ctx)
+        }));
+        bindings
     }
 
     /// The keystrokes to show next to an action, or `None` when unbound.
@@ -383,8 +399,59 @@ mod tests {
         let r = resolve(&KeymapConfig::default());
         assert!(r.errors.is_empty(), "{:?}", r.errors);
         assert_eq!(r.entries.len(), defaults().count());
-        assert_eq!(cx.update(|cx| r.bindings(cx).len()), defaults().count());
+        // Plus the two chord prefixes: ctrl-w at the root, g in the tree.
+        assert_eq!(cx.update(|cx| r.bindings(cx).len()), defaults().count() + 2);
         assert!(has(&r, palette_keys(), "app::palette", KeyCtx::Root));
+    }
+
+    /// A lone ctrl-w is the shell's delete-word: GPUI has to let go of it
+    /// once its second is up, and a chord typed in time still has to run.
+    #[gpui::test]
+    fn a_chord_prefix_alone_reaches_the_focused_pane(cx: &mut gpui::TestAppContext) {
+        use crate::keymap::actions::ClosePane;
+        use gpui::{Context, FocusHandle, KeyDownEvent, Window, div, prelude::*};
+
+        struct Pane {
+            focus: FocusHandle,
+            seen: Vec<String>,
+        }
+        impl Render for Pane {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                div()
+                    .key_context("Root")
+                    .track_focus(&self.focus)
+                    .size_full()
+                    .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, _| {
+                        this.seen.push(event.keystroke.unparse(HOST_OS));
+                    }))
+                    .on_action(cx.listener(|this, _: &ClosePane, _, _| {
+                        this.seen.push("close".into());
+                    }))
+            }
+        }
+
+        cx.update(|cx| {
+            let bindings = resolve(&KeymapConfig::default()).bindings(cx);
+            cx.bind_keys(bindings);
+        });
+        let (pane, cx) = cx.add_window_view(|_, cx| Pane {
+            focus: cx.focus_handle(),
+            seen: Vec::new(),
+        });
+        pane.update_in(cx, |pane, window, cx| window.focus(&pane.focus, cx));
+        cx.run_until_parked();
+
+        cx.simulate_keystrokes("ctrl-w");
+        assert!(pane.read_with(cx, |pane, _| pane.seen.is_empty()));
+        cx.executor().advance_clock(std::time::Duration::from_secs(1));
+        cx.run_until_parked();
+        assert_eq!(pane.read_with(cx, |pane, _| pane.seen.clone()), ["ctrl-w"]);
+
+        cx.simulate_keystrokes("ctrl-w q");
+        assert_eq!(
+            pane.read_with(cx, |pane, _| pane.seen.clone()),
+            ["ctrl-w", "close"]
+        );
     }
 
     #[test]

@@ -155,25 +155,28 @@ pub(crate) fn menus() -> Vec<Menu> {
     ]
 }
 
-/// Run `start` with `XMODIFIERS` blank, so GPUI's X11 client doesn't connect
-/// to an input method. OmniPTY has no input handler for one to deliver text
-/// to, so what it commits is lost, and GPUI's XIM client panics on text it
-/// can't decode ("å" arrives as Latin-1). Without it, keys come straight from
-/// the keyboard layout. Put back afterwards for the programs we launch.
+/// Blank `XMODIFIERS`, so GPUI's X11 client doesn't connect to an input
+/// method, and return what puts it back for the programs we launch. OmniPTY
+/// has no input handler for an input method to deliver text to, so what it
+/// commits is lost, and GPUI's XIM client panics on text it can't decode ("å"
+/// arrives as Latin-1). Without it, keys come straight from the keyboard
+/// layout.
 // ponytail: drop this once OmniPTY has an input handler (real IME support)
 // and the XIM client can decode more than UTF-8.
-fn without_xim<T>(start: impl FnOnce() -> T) -> T {
+fn hide_xim() -> impl FnOnce() {
     const VAR: &str = "XMODIFIERS";
-    let Some(value) = std::env::var_os(VAR) else {
-        return start();
-    };
-    // SAFETY: other threads (Sentry's) may be reading the environment. Both
-    // calls replace a variable that exists, never add or remove one, so glibc
-    // swaps one pointer, leaves `environ` where it is, and frees nothing.
-    unsafe { std::env::set_var(VAR, "") };
-    let out = start();
-    unsafe { std::env::set_var(VAR, value) };
-    out
+    let value = std::env::var_os(VAR);
+    // SAFETY: other threads (Sentry's, GPUI's) may be reading the environment.
+    // Both calls replace a variable that exists, never add or remove one, so
+    // glibc swaps one pointer, leaves `environ` where it is, and frees nothing.
+    if value.is_some() {
+        unsafe { std::env::set_var(VAR, "") };
+    }
+    move || {
+        if let Some(value) = value {
+            unsafe { std::env::set_var(VAR, value) };
+        }
+    }
 }
 
 fn main() {
@@ -235,7 +238,7 @@ fn main() {
 
     // Closing the last window leaves OmniPTY running, the way most macOS apps
     // behave; clicking the Dock icon brings a fresh window back. cmd-q quits.
-    let app = without_xim(gpui_platform::application);
+    let app = gpui_platform::application();
     // AppKit only delivers this when the app has no open windows, so there is
     // nothing further to check — a closed handle can linger in cx.windows().
     app.on_reopen(|cx| {
@@ -254,7 +257,19 @@ fn main() {
             }
         }
     });
+    // GPUI 0.3 connects to the display server when `run` starts, not when the
+    // app is created, and has done so by the time it calls this closure.
+    let show_xim = hide_xim();
     app.run(move |cx: &mut App| {
+        show_xim();
+        // With neither WAYLAND_DISPLAY nor DISPLAY set, GPUI 0.3 doesn't
+        // fail: it starts headless, where windows open and draw nothing, and
+        // we would sit there running shells nobody can see.
+        if cx.compositor_name() == "headless" {
+            eprintln!("omnipty: no display to open a window on: set WAYLAND_DISPLAY or DISPLAY");
+            telemetry::shutdown();
+            std::process::exit(1);
+        }
         // macOS quits through [NSApp terminate:], which exits without coming
         // back here, so `_sentry` is never dropped. End the session and flush
         // on quit instead, in the closure body rather than the future: GPUI
@@ -460,8 +475,9 @@ mod tests {
             return;
         }
         // GPUI looks for "@im=<name>" and skips XIM without it.
-        let during = without_xim(|| std::env::var("XMODIFIERS"));
-        assert_eq!(during.as_deref(), Ok(""));
+        let show_xim = hide_xim();
+        assert_eq!(std::env::var("XMODIFIERS").as_deref(), Ok(""));
+        show_xim();
         assert_eq!(std::env::var("XMODIFIERS").as_deref(), Ok(VALUE));
     }
 }
