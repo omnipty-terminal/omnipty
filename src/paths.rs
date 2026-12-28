@@ -62,7 +62,8 @@ pub fn config_path() -> PathBuf {
     if let Some(path) = TEST_CONFIG.with_borrow(Clone::clone) {
         return path;
     }
-    if let Some(p) = std::env::var_os("OMNIPTY_CONFIG").or_else(|| std::env::var_os("OXIDE_CONFIG")) {
+    if let Some(p) = std::env::var_os("OMNIPTY_CONFIG").or_else(|| std::env::var_os("OXIDE_CONFIG"))
+    {
         return PathBuf::from(p);
     }
     config_path_in(&home())
@@ -129,14 +130,26 @@ mod tests {
             "a = 1"
         );
         let cache = cache_dir_in(&home);
-        assert_eq!(std::fs::read_to_string(cache.join("workspaces.json")).unwrap(), "[]");
-        assert!(!cache.join("cd").exists(), "per-session files aren't migrated");
-        assert!(home.join(".config/oxide/config.toml").exists(), "old copy left in place");
+        assert_eq!(
+            std::fs::read_to_string(cache.join("workspaces.json")).unwrap(),
+            "[]"
+        );
+        assert!(
+            !cache.join("cd").exists(),
+            "per-session files aren't migrated"
+        );
+        assert!(
+            home.join(".config/oxide/config.toml").exists(),
+            "old copy left in place"
+        );
 
         // Newer state under the new name wins over the old directory.
         std::fs::write(home.join(".config/omnipty/config.toml"), "a = 2").unwrap();
         std::fs::write(cache.join("workspaces.json"), "[1]").unwrap();
-        assert_eq!(std::fs::read_to_string(config_path_in(&home)).unwrap(), "a = 2");
+        assert_eq!(
+            std::fs::read_to_string(config_path_in(&home)).unwrap(),
+            "a = 2"
+        );
         assert_eq!(
             std::fs::read_to_string(cache_dir_in(&home).join("workspaces.json")).unwrap(),
             "[1]"
@@ -147,8 +160,14 @@ mod tests {
     #[test]
     fn fresh_install_has_nothing_to_migrate() {
         let home = scratch("fresh");
-        assert_eq!(config_path_in(&home), home.join(".config/omnipty/config.toml"));
-        assert!(!home.join(".config/omnipty").exists(), "nothing created until written");
+        assert_eq!(
+            config_path_in(&home),
+            home.join(".config/omnipty/config.toml")
+        );
+        assert!(
+            !home.join(".config/omnipty").exists(),
+            "nothing created until written"
+        );
         assert_eq!(cache_dir_in(&home), home.join(".cache/omnipty"));
         let _ = std::fs::remove_dir_all(home);
     }

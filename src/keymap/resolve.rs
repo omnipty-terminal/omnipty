@@ -161,8 +161,7 @@ impl ResolvedKeymap {
 pub fn normalise_keys(keys: &str) -> Result<(String, Vec<Keystroke>), String> {
     let mut parsed = Vec::new();
     for token in keys.split_whitespace() {
-        let ks =
-            parse_keystroke(token).map_err(|_| format!("can't parse keystroke \"{keys}\""))?;
+        let ks = parse_keystroke(token).map_err(|_| format!("can't parse keystroke \"{keys}\""))?;
         parsed.push(ks);
     }
     if parsed.is_empty() {
@@ -443,7 +442,8 @@ mod tests {
 
         cx.simulate_keystrokes("ctrl-w");
         assert!(pane.read_with(cx, |pane, _| pane.seen.is_empty()));
-        cx.executor().advance_clock(std::time::Duration::from_secs(1));
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(1));
         cx.run_until_parked();
         assert_eq!(pane.read_with(cx, |pane, _| pane.seen.clone()), ["ctrl-w"]);
 

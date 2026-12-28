@@ -1128,7 +1128,12 @@ mod run_tests {
 
         // The marker is in the output, not in the command name, so an echoed
         // command line is distinguishable from the command's own output.
-        let after = trigger(&session, "printf 'OMNIPTY_RAN_OK\\n'", "OMNIPTY_RAN_OK", shell);
+        let after = trigger(
+            &session,
+            "printf 'OMNIPTY_RAN_OK\\n'",
+            "OMNIPTY_RAN_OK",
+            shell,
+        );
         assert!(
             !after.contains("printf"),
             "{shell}: the command line was echoed:\n{after}"
@@ -1407,7 +1412,11 @@ mod run_tests {
         // trap is what marks typed lines. The echo's arithmetic keeps the
         // typed text from satisfying the wait.
         session.write_input(b"{ printf 'plain\\n'; } > out.txt; echo GROUP_$((40+2))\r".to_vec());
-        wait_for(&session, "GROUP_42", &format!("{shell}: the redirected group never ran"));
+        wait_for(
+            &session,
+            "GROUP_42",
+            &format!("{shell}: the redirected group never ran"),
+        );
 
         let written = std::fs::read(dir.join("out.txt")).unwrap();
         let markers = drain_markers(&mut rx);

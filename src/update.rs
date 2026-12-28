@@ -282,9 +282,10 @@ pub fn download(info: &ReleaseInfo) -> Result<PathBuf, String> {
 /// Newer ones are kept: `download` reuses a verified copy.
 #[cfg(any(target_os = "macos", test))]
 fn is_stale_update(name: &str, current: &str) -> bool {
-    let version = name
-        .strip_prefix("OmniPTY-")
-        .and_then(|n| n.strip_suffix(".dmg.partial").or_else(|| n.strip_suffix(".dmg")));
+    let version = name.strip_prefix("OmniPTY-").and_then(|n| {
+        n.strip_suffix(".dmg.partial")
+            .or_else(|| n.strip_suffix(".dmg"))
+    });
     version.is_some_and(|v| parse_version(v).is_some() && !is_newer(v, current))
 }
 
@@ -462,7 +463,11 @@ mod tests {
         left.sort();
         assert_eq!(
             left,
-            ["OmniPTY-0.9.4.dmg", "OmniPTY-0.9.4.dmg.partial", "notes.txt"]
+            [
+                "OmniPTY-0.9.4.dmg",
+                "OmniPTY-0.9.4.dmg.partial",
+                "notes.txt"
+            ]
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -623,11 +628,15 @@ trusted comment: omnipty 1.2.3 macos-aarch64
     #[test]
     fn signature_is_bound_to_key_version_and_arch() {
         let file = temp_file("bound", TEST_PAYLOAD);
-        let err =
-            verify_signature(&file, OTHER_KEY, TEST_SIG, "omnipty 1.2.3 macos-aarch64").unwrap_err();
+        let err = verify_signature(&file, OTHER_KEY, TEST_SIG, "omnipty 1.2.3 macos-aarch64")
+            .unwrap_err();
         assert!(err.contains("different key"), "{err}");
         // A genuine signature can't be replayed as another version or arch.
-        for wrong in ["omnipty 1.2.4 macos-aarch64", "omnipty 1.2.3 macos-x86_64", ""] {
+        for wrong in [
+            "omnipty 1.2.4 macos-aarch64",
+            "omnipty 1.2.3 macos-x86_64",
+            "",
+        ] {
             let err = verify_signature(&file, TEST_KEY, TEST_SIG, wrong).unwrap_err();
             assert!(err.contains("different version"), "{wrong}: {err}");
         }

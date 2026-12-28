@@ -2082,7 +2082,11 @@ impl OmniPTY {
         // The live reload then sees it: off stops a running copy at once, on
         // waits for the next launch (see telemetry::init).
         let answer = write::edit_config(|doc| {
-            write::write_key(doc, &["crash_reports", "enabled"], &SettingValue::Bool(enabled))
+            write::write_key(
+                doc,
+                &["crash_reports", "enabled"],
+                &SettingValue::Bool(enabled),
+            )
         });
         match answer {
             Ok(_) if enabled => self.toast(
@@ -6733,13 +6737,7 @@ pub(crate) fn theme_swatches(preset: &str) -> gpui::Div {
                 .border_1()
                 .border_color(theme.ansi[8]),
         )
-        .children((1..7).map(|i| {
-            div()
-                .w(px(8.0))
-                .h(px(14.0))
-                .rounded_sm()
-                .bg(theme.ansi[i])
-        }))
+        .children((1..7).map(|i| div().w(px(8.0)).h(px(14.0)).rounded_sm().bg(theme.ansi[i])))
 }
 
 /// The open terminal windows; the Settings window isn't one.
@@ -6821,7 +6819,10 @@ fn install_cli() -> Result<Option<&'static str>, String> {
     if err.contains("-128") {
         return Ok(None); // "User canceled."
     }
-    Err(format!("couldn't install the omnipty command: {}", err.trim()))
+    Err(format!(
+        "couldn't install the omnipty command: {}",
+        err.trim()
+    ))
 }
 
 #[cfg(not(target_os = "macos"))]

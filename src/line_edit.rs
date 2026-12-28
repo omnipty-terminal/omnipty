@@ -6,8 +6,8 @@ use std::ops::Range;
 use gpui::prelude::FluentBuilder;
 use gpui::{
     Bounds, Context, Div, HighlightStyle, InteractiveElement, Keystroke, MouseButton,
-    MouseDownEvent, MouseMoveEvent, ParentElement, Pixels, Point, SharedString, Styled,
-    StyledText, TextLayout, canvas, div, fill, px, size,
+    MouseDownEvent, MouseMoveEvent, ParentElement, Pixels, Point, SharedString, Styled, StyledText,
+    TextLayout, canvas, div, fill, px, size,
 };
 
 use crate::config::Theme;

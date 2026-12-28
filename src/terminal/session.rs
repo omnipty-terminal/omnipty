@@ -944,7 +944,10 @@ mod tests {
                 id: id.clone(),
                 program: "/bin/sh".into(),
                 // Waits for a line, so the attach is in place before it exits.
-                args: vec!["-c".into(), "read x; echo last_words_$((40+2)); exit 3".into()],
+                args: vec![
+                    "-c".into(),
+                    "read x; echo last_words_$((40+2)); exit 3".into(),
+                ],
                 cwd: None,
                 env: session_env(HashMap::new(), &id),
                 size,

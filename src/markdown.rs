@@ -1297,7 +1297,11 @@ mod tests {
         assert!(text.contains("[image: Icon]"), "{text}");
         let title = out.lines().find(|l| l.contains("OmniPTY")).unwrap();
         assert!(title.contains("\x1b[1m\x1b[4mOmniPTY"), "h1 is a heading");
-        assert_eq!(plain(title), format!("{}OmniPTY", " ".repeat(16)), "centered");
+        assert_eq!(
+            plain(title),
+            format!("{}OmniPTY", " ".repeat(16)),
+            "centered"
+        );
         assert!(
             text.contains("\nA & B\nit b k site (https://x)\n"),
             "entity decoded, br breaks, the HTML's indentation dropped: {text}"
