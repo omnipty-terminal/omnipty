@@ -1,17 +1,31 @@
 # Releasing OmniPTY
 
-The loop: **note changes in `CHANGELOG.md` → `bump.sh` → commit → `release.sh`**.
+The loop: **note changes in `CHANGELOG.md` → promote `dev` → `staging` → `main` →
+`bump.sh` → commit → `release.sh` → sync `main` back**.
 
 ## Steps
 
 ### 1. Land the feature work
 
-Commit and push your changes as usual, with whatever descriptive messages you
-like. Add a line for anything user-visible under **Unreleased** in
+Features are squash-merged into `dev`, tested together on `staging`, and reach
+`main` only to be released. Promote with fast-forwards, each from the
+receiving branch's checkout:
+
+```sh
+git merge --ff-only dev        # on staging; push, then test it
+git merge --ff-only staging    # on main
+```
+
+If a fast-forward is refused, the last release or hotfix wasn't synced back
+(step 5).
+
+Add a line for anything user-visible under **Unreleased** in
 `CHANGELOG.md` as you go. The version bump is deliberately *not* part of these
 commits.
 
 ### 2. Make the release commit
+
+On `main`:
 
 ```sh
 ./scripts/bump.sh 0.10.3
@@ -88,8 +102,9 @@ is confirmed reachable, so no installed copy ever sees an update it can't
 fetch. GitHub stays a mirror: copies older than the manifest switch still
 look there, and the release page is what the Linux pill opens.
 
-The tag lands on current HEAD — the commit you just built from, because of
-step 2. The script refuses to run if the tag already exists.
+The tag lands on the tip of GitHub's default branch, which is the commit you
+just built from as long as `main` is the default branch and step 2 was pushed.
+The script refuses to run if the tag already exists.
 
 Notes on the DMG build:
 
@@ -172,6 +187,7 @@ on it:
 ```sh
 ssh linux-box
 cd ~/Code/omnipty/omnipty
+git switch main
 git pull --ff-only && git fetch --tags    # HEAD is at (or just past) v0.10.3
 ./scripts/release-linux.sh
 ```
@@ -249,6 +265,20 @@ One-time setup on the Linux box:
   the package:
   `git clone ssh://aur@aur.archlinux.org/omnipty-bin.git ~/aur/omnipty-bin`.
   Add `aur.archlinux.org` to `~/.ssh/known_hosts` on first contact.
+
+### 5. Sync `main` back
+
+The release commit and the PKGBUILD bump exist only on `main`. Bring them back,
+or the next promotion can't fast-forward:
+
+```sh
+git merge main       # on staging, after pulling main
+git merge staging    # on dev
+```
+
+Before pushing, check `CHANGELOG.md` on both. Entries added to `dev` during the
+release can merge, without a conflict, into the version that just shipped; move
+them back under **Unreleased**.
 
 ## The legacy Oxide channel
 

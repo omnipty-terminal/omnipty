@@ -72,8 +72,10 @@ with zero shell cooperation. Platform differences are confined to a handful of
 
 ## Making a change
 
-1. **Fork the repo and branch from `main`.** Use a short, descriptive branch name
-   (`fix-tree-drag-drop`, `add-fish-prompt-support`).
+1. **Fork the repo and branch from `dev`.** `dev` is where the next release comes
+   together; `main` only holds what's been released. Untick *Copy the `main` branch only*
+   when you fork, then `git switch dev` before you branch. Use a short, descriptive branch
+   name (`fix-tree-drag-drop`, `add-fish-prompt-support`).
 2. **Keep PRs focused.** One logical change per PR is easier to review and easier to
    revert if something's wrong. If you find an unrelated bug while you're in there, file
    an issue or open a separate PR for it.
@@ -126,6 +128,8 @@ changed. A short summary line, and a body if the reasoning isn't obvious from th
 
 ## Submitting the pull request
 
+- **Open it against `dev`.** GitHub suggests `main`, so change the base branch at the top of
+  the page. If you miss it, a maintainer will switch it for you.
 - Describe what the change does and why, and link the issue it addresses if there is one.
 - Mention which platform(s) you built and tested on.
 - Note which items in the checklist above you updated, and which (if any) you skipped
@@ -134,8 +138,9 @@ changed. A short summary line, and a body if the reasoning isn't obvious from th
 - Make sure CI is green before asking for review. If a check fails for a reason unrelated
   to your change, say so in the PR.
 
-A maintainer will review, may ask for changes, and will merge once it's ready. Don't take
-requested changes personally; they're about the code, not you.
+A maintainer will review, may ask for changes, and will squash-merge it into `dev` once
+it's ready. From there it goes to `staging` for testing, then to `main` and out in the next
+release. Don't take requested changes personally; they're about the code, not you.
 
 ## Reporting bugs
 
