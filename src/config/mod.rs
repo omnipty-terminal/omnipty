@@ -121,6 +121,11 @@ type FileWatcher = Debouncer<notify::RecommendedWatcher, FileIdMap>;
 /// direct file watch misses saves). Returns the watcher (keep it alive) and a
 /// receiver that fires on debounced changes to the config file itself.
 pub fn watch() -> Option<(ConfigWatcher, UnboundedReceiver<()>)> {
+    // GPUI's test scheduler fails any test that another thread wakes, which
+    // a slow run gives the watcher's time to do. Tests reload by hand.
+    if cfg!(test) {
+        return None;
+    }
     watch_path(&config_path())
 }
 
