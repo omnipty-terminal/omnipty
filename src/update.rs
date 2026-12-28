@@ -32,7 +32,7 @@ fn manifest_url() -> String {
 
 /// The minisign public key updates must be signed with (`minisign -G`). While
 /// the file holds the placeholder text, macOS updates are refused.
-#[cfg(any(target_os = "macos", test))]
+#[cfg(target_os = "macos")]
 const UPDATE_PUBLIC_KEY: &str = include_str!("../update.pub");
 
 pub struct ReleaseInfo {
