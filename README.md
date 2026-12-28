@@ -113,7 +113,7 @@ while simultaneously catching potential errors instantly as they occur and relea
 | 3 | Global workspace/tab/pane name search and jump-to | ✅ |
 | 4 | Windows port | 🧪 [Closed beta](https://beta.omnipty.com) |
 | 5 | Add a settings window | ✅ |
-| 6 | Update gpui to v 0.3.0 | 🛠️ |
+| 6 | Update gpui to v 0.3.0 | ✅ |
 | 7 | Kitty keyboard protocol & IME text input | ❌ |
 | 8 | `omnipty attach` - session attaching over ssh | ❌ |
 | 9 | Configurable status bar - status bar segments | ❌ |
