@@ -11,6 +11,8 @@ write for users: what changed and why it matters, not which files moved.
 
 ## [Unreleased]
 
+## [0.10.4] - 2026-12-28
+
 ### Changed
 
 - **Linux: a plain error when there is no display.** Started with neither
