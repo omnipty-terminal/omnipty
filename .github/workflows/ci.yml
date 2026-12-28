@@ -20,7 +20,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Install Rust
-        run: rustup toolchain install stable --profile minimal && rustup default stable
+        run: rustup toolchain install stable --profile minimal --component clippy,rustfmt && rustup default stable
       # OmniPTY types commands at the user's prompt, so those commands have to
       # parse in whatever shell they use. The runner already has zsh, bash,
       # sh, dash, ksh, tcsh and csh; add the two popular non-POSIX shells so
@@ -32,6 +32,9 @@ jobs:
         run: cargo build --all-targets
       - name: Test
         run: cargo test
+      # On both platforms: each one compiles code the other cfg's out.
+      - name: Clippy
+        run: cargo clippy --all-targets -- -D warnings
 
   linux:
     name: Linux (build + test)
@@ -61,9 +64,14 @@ jobs:
           zsh -c 'autoload -Uz compaudit; compaudit' 2>/dev/null | xargs -r sudo chmod g-w,o-w || true
           fish -c true
       - name: Install Rust
-        run: rustup toolchain install stable --profile minimal && rustup default stable
+        run: rustup toolchain install stable --profile minimal --component clippy,rustfmt && rustup default stable
+      # Formatting is the same on every platform, so it is only checked here.
+      - name: Format
+        run: cargo fmt --check
       - uses: Swatinem/rust-cache@v2
       - name: Build
         run: cargo build --all-targets
       - name: Test
         run: cargo test
+      - name: Clippy
+        run: cargo clippy --all-targets -- -D warnings

@@ -79,9 +79,9 @@ with zero shell cooperation. Platform differences are confined to a handful of
 2. **Keep PRs focused.** One logical change per PR is easier to review and easier to
    revert if something's wrong. If you find an unrelated bug while you're in there, file
    an issue or open a separate PR for it.
-3. **Follow the existing code style.** Run `cargo fmt` before committing and check
-   `cargo clippy --all-targets` for anything it flags. There's no separate lint step in
-   CI beyond the build and test jobs, but clean `clippy` output is expected.
+3. **Follow the existing code style.** Run `cargo fmt` and
+   `cargo clippy --all-targets -- -D warnings` before committing. CI runs both
+   (`cargo fmt --check` and clippy with warnings as errors) and fails on either.
 4. **Add tests for non-trivial logic.** Not every change needs a new test, but new
    behavior (parsing, state machines, anything with edge cases) should leave one
    behind. See `tests/` and the `#[cfg(test)]` modules throughout `src/` for the existing
