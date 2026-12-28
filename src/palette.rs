@@ -255,7 +255,14 @@ mod tests {
             "src/app.rs",
         ];
         for query in [
-            "", "s", "sap", "src/app", "apfel", "SRC", "x y z", "omnipty032",
+            "",
+            "s",
+            "sap",
+            "src/app",
+            "apfel",
+            "SRC",
+            "x y z",
+            "omnipty032",
         ] {
             let mut reused = Matcher::new(query);
             for c in candidates {

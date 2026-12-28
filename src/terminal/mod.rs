@@ -32,7 +32,7 @@ use gpui::prelude::FluentBuilder;
 use gpui::{
     App, Bounds, ClipboardItem, Context, EventEmitter, ExternalPaths, FocusHandle, Focusable,
     InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, ParentElement, Pixels, Render, ScrollDelta, ScrollWheelEvent, ShapedLine, Styled,
+    MouseUpEvent, ParentElement, Pixels, Render, ScrollDelta, ScrollEvent, ShapedLine, Styled,
     Window, div,
 };
 
@@ -217,9 +217,9 @@ enum StartupPhase {
 /// The last command start decides, and an end means nothing is running.
 fn reattach_step(running: Option<bool>, kind: &MarkerKind, startup: &str) -> Option<bool> {
     match kind {
-        MarkerKind::CommandStart { cmdline } => cmdline
-            .as_deref()
-            .map(|c| c.trim() == startup.trim()),
+        MarkerKind::CommandStart { cmdline } => {
+            cmdline.as_deref().map(|c| c.trim() == startup.trim())
+        }
         MarkerKind::CommandEnd { .. } => Some(false),
         _ => running,
     }
@@ -2609,7 +2609,7 @@ impl TerminalPane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        window.focus(&self.focus_handle);
+        window.focus(&self.focus_handle, cx);
         let Some((point, side, col, row)) = self.grid_point(event.position) else {
             return;
         };
@@ -2854,7 +2854,7 @@ impl TerminalPane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        window.focus(&self.focus_handle);
+        window.focus(&self.focus_handle, cx);
         if let Some((_, _, col, row)) = self.grid_point(event.position)
             && self.mouse_mode_active(event.modifiers.shift)
         {
@@ -2869,7 +2869,7 @@ impl TerminalPane {
 
     fn on_scroll_wheel(
         &mut self,
-        event: &ScrollWheelEvent,
+        event: &ScrollEvent,
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -3027,6 +3027,30 @@ impl TerminalPane {
     }
 }
 
+/// GPUI 0.3 treats nothing as hovered while the window's last input was a
+/// key press, and `on_drop` only fires on what is hovered. A file dragged in
+/// from another app isn't mouse input to GPUI, so one dropped straight after
+/// typing (`cat `, then the file) was thrown away. Hand the window the same
+/// move as a real one, which puts it back in mouse mode before the drop.
+// ponytail: drop this once GPUI counts a file drag as mouse input.
+fn mouse_mode_for_file_drag(
+    drag: &gpui::DragMoveEvent<ExternalPaths>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    if !window.last_input_was_keyboard() {
+        return;
+    }
+    let event = drag.event.clone();
+    // After this event is done with: GPUI is in the middle of dispatching it.
+    window.defer(cx, move |window, cx| {
+        // Every pane hears the drag; the first one's move is enough.
+        if window.last_input_was_keyboard() {
+            window.dispatch_event(gpui::PlatformInput::MouseMove(event), cx);
+        }
+    });
+}
+
 impl Render for TerminalPane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let focused = self.focus_handle.is_focused(window);
@@ -3069,7 +3093,7 @@ impl Render for TerminalPane {
             .on_mouse_down(MouseButton::Middle, cx.listener(Self::on_middle_click))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
-            .on_scroll_wheel(cx.listener(Self::on_scroll_wheel))
+            .on_scroll(cx.listener(Self::on_scroll_wheel))
             .on_modifiers_changed(
                 cx.listener(|this, ev: &gpui::ModifiersChangedEvent, _w, cx| {
                     if !open_modifier(&ev.modifiers) && this.hover.is_some() {
@@ -3082,8 +3106,9 @@ impl Render for TerminalPane {
             .when(self.hover.is_some(), |d| d.cursor_pointer())
             // Files dropped from Finder, or dragged out of the tree, land at
             // the prompt as quoted paths.
+            .on_drag_move::<ExternalPaths>(mouse_mode_for_file_drag)
             .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
-                window.focus(&this.focus_handle);
+                window.focus(&this.focus_handle, cx);
                 for path in paths.paths() {
                     this.insert_path(path, true, cx);
                 }
@@ -3091,7 +3116,7 @@ impl Render for TerminalPane {
             }))
             .on_drop(
                 cx.listener(|this, drag: &crate::tree::TreeDrag, window, cx| {
-                    window.focus(&this.focus_handle);
+                    window.focus(&this.focus_handle, cx);
                     this.insert_path(&drag.path, false, cx);
                     cx.notify();
                 }),
@@ -3389,7 +3414,11 @@ mod reattach_tests {
     #[test]
     fn the_last_command_start_decides_whether_startup_is_running() {
         let end = MarkerKind::CommandEnd { exit: Some(0) };
-        assert_eq!(replay(&[]), None, "nothing seen: fall back to the foreground");
+        assert_eq!(
+            replay(&[]),
+            None,
+            "nothing seen: fall back to the foreground"
+        );
         assert_eq!(replay(&[start("npm run dev ")]), Some(true));
         assert_eq!(replay(&[start("npm run dev"), end.clone()]), Some(false));
         assert_eq!(
@@ -3407,5 +3436,38 @@ mod reattach_tests {
             None,
             "no command line: can't tell"
         );
+    }
+}
+
+#[cfg(test)]
+mod file_drop_tests {
+    use super::*;
+    use gpui::{FileDropEvent, point, px};
+
+    struct Target {
+        dropped: bool,
+    }
+    impl Render for Target {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .size_full()
+                .on_drag_move::<ExternalPaths>(mouse_mode_for_file_drag)
+                .on_drop(cx.listener(|this, _: &ExternalPaths, _, _| this.dropped = true))
+        }
+    }
+
+    /// `cat `, then a file from Finder: the drop has to land although the
+    /// last thing the window saw before the drag was a key.
+    #[gpui::test]
+    fn a_file_dropped_straight_after_typing_lands(cx: &mut gpui::TestAppContext) {
+        let (target, cx) = cx.add_window_view(|_, _| Target { dropped: false });
+        let position = point(px(40.0), px(40.0));
+        cx.simulate_keystrokes("a");
+        cx.simulate_event(FileDropEvent::Entered {
+            position,
+            paths: ExternalPaths(["/tmp/file".into()].into_iter().collect()),
+        });
+        cx.simulate_event(FileDropEvent::Submit { position });
+        assert!(target.read_with(cx, |target, _| target.dropped));
     }
 }

@@ -951,7 +951,7 @@ impl FileTree {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        window.focus(&self.focus_handle);
+        window.focus(&self.focus_handle, cx);
         if let Some(ix) = ix {
             self.select(ix, cx);
         }
@@ -1241,7 +1241,7 @@ impl FileTree {
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |tree, event: &gpui::MouseDownEvent, window, cx| {
-                            window.focus(&tree.focus_handle);
+                            window.focus(&tree.focus_handle, cx);
                             tree.select(ix, cx);
                             if event.click_count > 1 {
                                 // Directories already toggled on the first mouse-down.
@@ -1529,7 +1529,7 @@ impl FileTree {
                                             tree.context_menu = None;
                                             tree.select(ix, cx);
                                             // Same y/n confirmation `d` asks for.
-                                            window.focus(&tree.focus_handle);
+                                            window.focus(&tree.focus_handle, cx);
                                             tree.on_delete(&TreeDelete, window, cx);
                                         },
                                     ),
@@ -1688,7 +1688,7 @@ impl Render for FileTree {
                 )
                 .flex_1()
                 .pb(px(ROOT_DROP_SPACE))
-                .track_scroll(self.scroll.clone())
+                .track_scroll(&self.scroll)
                 .on_drag_move(cx.listener(Self::on_drag_move))
                 // Below the last row: the root itself. A row under the
                 // pointer takes the drop, or the right-click, first.

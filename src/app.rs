@@ -1306,7 +1306,7 @@ impl OmniPTY {
             if tab.zoomed.is_some() && tab.layout.leaves().contains(&id) {
                 tab.zoomed = Some(id);
             }
-            window.focus(&pane.focus_handle(cx));
+            window.focus(&pane.focus_handle(cx), cx);
             self.sync_tree_to_active(cx);
             cx.notify();
         }
@@ -1500,7 +1500,7 @@ impl OmniPTY {
         // the close focused its neighbour, so take focus back.
         if matches!(self.overlay, Some(Overlay::Navigator(_))) {
             self.navigator_refresh(true, cx);
-            window.focus(&self.picker_focus);
+            window.focus(&self.picker_focus, cx);
         }
         open
     }
@@ -1980,7 +1980,7 @@ impl OmniPTY {
         self.drawer_visible = self.config.opens_drawer();
         let in_drawer = self.tree_focus(cx).is_focused(window) || self.ws_focus.is_focused(window);
         if !self.drawer_visible && in_drawer {
-            window.focus(&self.term_focus(cx));
+            window.focus(&self.term_focus(cx), cx);
         }
         cx.notify();
     }
@@ -2082,7 +2082,11 @@ impl OmniPTY {
         // The live reload then sees it: off stops a running copy at once, on
         // waits for the next launch (see telemetry::init).
         let answer = write::edit_config(|doc| {
-            write::write_key(doc, &["crash_reports", "enabled"], &SettingValue::Bool(enabled))
+            write::write_key(
+                doc,
+                &["crash_reports", "enabled"],
+                &SettingValue::Bool(enabled),
+            )
         });
         match answer {
             Ok(_) if enabled => self.toast(
@@ -2764,14 +2768,14 @@ impl OmniPTY {
     fn focus_tree(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
         self.drawer_visible = true;
         if let Some(window) = window {
-            window.focus(&self.tree_focus(cx));
+            window.focus(&self.tree_focus(cx), cx);
         }
         cx.notify();
     }
 
     fn focus_terminal(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
         if let Some(window) = window {
-            window.focus(&self.term_focus(cx));
+            window.focus(&self.term_focus(cx), cx);
         }
         cx.notify();
     }
@@ -2801,7 +2805,7 @@ impl OmniPTY {
             }
             FocusTarget::Pane(id) if self.panes.contains_key(&id) => {
                 if let Some(pane) = self.panes.get(&id) {
-                    window.focus(&pane.focus_handle(cx));
+                    window.focus(&pane.focus_handle(cx), cx);
                 }
                 cx.notify();
             }
@@ -2956,7 +2960,7 @@ impl OmniPTY {
             cwd,
             return_focus,
         }));
-        window.focus(&self.picker_focus);
+        window.focus(&self.picker_focus, cx);
         cx.notify();
     }
 
@@ -3053,7 +3057,7 @@ impl OmniPTY {
             selected: 0,
             return_focus,
         }));
-        window.focus(&self.picker_focus);
+        window.focus(&self.picker_focus, cx);
         cx.notify();
     }
 
@@ -3336,7 +3340,7 @@ impl OmniPTY {
             action,
             return_focus,
         }));
-        window.focus(&self.picker_focus);
+        window.focus(&self.picker_focus, cx);
         cx.notify();
     }
 
@@ -3385,7 +3389,7 @@ impl OmniPTY {
             message,
             return_focus,
         }));
-        window.focus(&self.picker_focus);
+        window.focus(&self.picker_focus, cx);
         cx.notify();
     }
 
@@ -3399,7 +3403,7 @@ impl OmniPTY {
         }
         let return_focus = self.current_focus_target(window, cx);
         self.overlay = Some(Overlay::About(AboutState { return_focus }));
-        window.focus(&self.picker_focus);
+        window.focus(&self.picker_focus, cx);
         cx.notify();
     }
 
@@ -3582,7 +3586,7 @@ impl OmniPTY {
             original: self.theme.clone(),
             return_focus,
         }));
-        window.focus(&self.picker_focus);
+        window.focus(&self.picker_focus, cx);
         cx.notify();
     }
 
@@ -3741,7 +3745,7 @@ impl OmniPTY {
             return_focus,
         }));
         self.palette_refresh();
-        window.focus(&self.picker_focus);
+        window.focus(&self.picker_focus, cx);
         cx.notify();
     }
 
@@ -3927,7 +3931,7 @@ impl OmniPTY {
         }));
         self.ensure_finder_index(cx);
         self.finder_refresh();
-        window.focus(&self.picker_focus);
+        window.focus(&self.picker_focus, cx);
         cx.notify();
     }
 
@@ -4275,7 +4279,7 @@ impl OmniPTY {
             return_focus,
         }));
         self.navigator_refresh(false, cx);
-        window.focus(&self.picker_focus);
+        window.focus(&self.picker_focus, cx);
         cx.notify();
     }
 
@@ -4569,7 +4573,7 @@ impl OmniPTY {
             return_focus,
         }));
         self.history_refresh(cx);
-        window.focus(&self.picker_focus);
+        window.focus(&self.picker_focus, cx);
         cx.notify();
     }
 
@@ -5824,7 +5828,7 @@ impl OmniPTY {
     fn focus_workspaces_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.drawer_visible = true;
         self.ws_selected = self.active_ws;
-        window.focus(&self.ws_focus);
+        window.focus(&self.ws_focus, cx);
         cx.notify();
     }
 
@@ -6136,7 +6140,7 @@ impl OmniPTY {
                         cx.listener(move |this, _: &gpui::MouseDownEvent, window, cx| {
                             this.ws_context_menu = None;
                             this.ws_selected = ix;
-                            window.focus(&this.ws_focus);
+                            window.focus(&this.ws_focus, cx);
                             this.open_ws_rename(ix, window, cx);
                         }),
                     ))
@@ -6178,7 +6182,7 @@ impl OmniPTY {
                                     this.ws_selected = ix;
                                     // Same y/n confirmation the keyboard flow uses.
                                     this.ws_confirm_delete = true;
-                                    window.focus(&this.ws_focus);
+                                    window.focus(&this.ws_focus, cx);
                                     cx.notify();
                                 }),
                             ),
@@ -6733,13 +6737,7 @@ pub(crate) fn theme_swatches(preset: &str) -> gpui::Div {
                 .border_1()
                 .border_color(theme.ansi[8]),
         )
-        .children((1..7).map(|i| {
-            div()
-                .w(px(8.0))
-                .h(px(14.0))
-                .rounded_sm()
-                .bg(theme.ansi[i])
-        }))
+        .children((1..7).map(|i| div().w(px(8.0)).h(px(14.0)).rounded_sm().bg(theme.ansi[i])))
 }
 
 /// The open terminal windows; the Settings window isn't one.
@@ -6821,7 +6819,10 @@ fn install_cli() -> Result<Option<&'static str>, String> {
     if err.contains("-128") {
         return Ok(None); // "User canceled."
     }
-    Err(format!("couldn't install the omnipty command: {}", err.trim()))
+    Err(format!(
+        "couldn't install the omnipty command: {}",
+        err.trim()
+    ))
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -6928,7 +6929,7 @@ pub fn open_omnipty_window(
 
     let bounds = load_window_bounds()
         .unwrap_or_else(|| gpui::Bounds::centered(None, gpui::size(px(1200.0), px(800.0)), cx));
-    cx.open_window(
+    let opening = cx.open_window(
         gpui::WindowOptions {
             window_bounds: Some(gpui::WindowBounds::Windowed(bounds)),
             titlebar: Some(titlebar),
@@ -6947,12 +6948,16 @@ pub fn open_omnipty_window(
             ),
             ..Default::default()
         },
-        |window, cx| {
+        move |window, cx| {
             cx.new(|cx| OmniPTY::new(config, config_error, cwd, command, restore, window, cx))
         },
-    )
-    .expect("failed to open window");
-    cx.activate(true);
+    );
+    // GPUI 0.3 opens windows from a task; dropping it would cancel the open.
+    cx.spawn(async move |cx| {
+        opening.await.expect("failed to open window");
+        cx.update(|cx| cx.activate(true));
+    })
+    .detach();
 }
 
 impl Render for OmniPTY {
@@ -7112,7 +7117,7 @@ impl Render for OmniPTY {
             .on_action(cx.listener(|this, _: &ToggleDrawer, window, cx| {
                 this.drawer_visible = !this.drawer_visible;
                 if !this.drawer_visible && this.tree_focus(cx).is_focused(window) {
-                    window.focus(&this.term_focus(cx));
+                    window.focus(&this.term_focus(cx), cx);
                 }
                 cx.notify();
             }))
@@ -7977,7 +7982,7 @@ mod keymap_tests {
     fn the_first_window_to_open_again_brings_its_keys(cx: &mut gpui::TestAppContext) {
         let config = |text| toml::from_str::<Config>(text).unwrap();
         let bound = |cx: &gpui::App, keys: &str| {
-            let key = gpui::Keystroke::parse(keys).unwrap();
+            let key = crate::keymap::resolve::parse_keystroke(keys).unwrap();
             let keymap = cx.key_bindings();
             let keymap = keymap.borrow();
             keymap

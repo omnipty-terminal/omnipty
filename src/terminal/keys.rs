@@ -209,7 +209,7 @@ mod tests {
     use super::*;
 
     fn ks(s: &str) -> Keystroke {
-        Keystroke::parse(s).unwrap()
+        crate::keymap::resolve::parse_keystroke(s).unwrap()
     }
 
     #[test]

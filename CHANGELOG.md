@@ -11,6 +11,12 @@ write for users: what changed and why it matters, not which files moved.
 
 ## [Unreleased]
 
+### Changed
+
+- **Linux: a plain error when there is no display.** Started with neither
+  `WAYLAND_DISPLAY` nor `DISPLAY` set (over ssh, or from a bare TTY), OmniPTY
+  now prints one line saying so and exits with status 1, instead of panicking.
+
 ## [0.10.3] - 2026-12-20
 
 ### Added

@@ -52,10 +52,16 @@ mod tests {
     fn upcoming_section_leads_and_unreleased_is_still_skipped() {
         let md = "# Changelog\n\npreamble\n\n## Upcoming\n\n- the rename\n\n## [Unreleased]\n\n- pending\n\n## [0.8.2] - 2026-10-10\n\n- shipped\n";
         let out = render_ansi(md, 80).text;
-        let at = |s: &str| out.find(s).unwrap_or_else(|| panic!("{s:?} missing in:\n{out}"));
+        let at = |s: &str| {
+            out.find(s)
+                .unwrap_or_else(|| panic!("{s:?} missing in:\n{out}"))
+        };
         assert!(at("Upcoming") < at("the rename") && at("the rename") < at("0.8.2 - 2026-10-10"));
         assert!(at("0.8.2") < at("shipped"));
-        assert!(!out.contains("preamble") && !out.contains("pending"), "{out}");
+        assert!(
+            !out.contains("preamble") && !out.contains("pending"),
+            "{out}"
+        );
     }
 
     #[test]

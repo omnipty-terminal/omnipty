@@ -6,8 +6,8 @@ use std::ops::Range;
 use gpui::prelude::FluentBuilder;
 use gpui::{
     Bounds, Context, Div, HighlightStyle, InteractiveElement, Keystroke, MouseButton,
-    MouseDownEvent, MouseMoveEvent, ParentElement, Pixels, Point, SharedString, Styled,
-    StyledText, TextLayout, canvas, div, fill, px, size,
+    MouseDownEvent, MouseMoveEvent, ParentElement, Pixels, Point, SharedString, Styled, StyledText,
+    TextLayout, canvas, div, fill, px, size,
 };
 
 use crate::config::Theme;
@@ -281,7 +281,7 @@ mod tests {
     use super::*;
 
     fn key(s: &str) -> Keystroke {
-        let mut ks = Keystroke::parse(s).unwrap();
+        let mut ks = crate::keymap::resolve::parse_keystroke(s).unwrap();
         if ks.key.chars().count() == 1 && !ks.modifiers.control && !ks.modifiers.platform {
             ks.key_char = Some(ks.key.clone());
         }

@@ -26,7 +26,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # The build runs as the invoking user (not root), hence the chmod: rustup
 # touches its own dir even when nothing needs installing. CARGO_HOME is set
 # at run time to a bind mount, so the registry cache outlives the container.
-ARG RUST_VERSION=1.97.1
+ARG RUST_VERSION=1.100.1
 RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
       | CARGO_HOME=/usr/local/cargo sh -s -- -y --no-modify-path \
           --default-toolchain "$RUST_VERSION" --profile minimal \
