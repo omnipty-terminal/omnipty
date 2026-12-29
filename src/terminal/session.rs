@@ -358,6 +358,12 @@ impl TerminalSession {
 
         let term_config = TermConfig {
             scrolling_history: scrollback,
+            // On until the pane applies `shell.kitty_keyboard` a moment from
+            // now (`TerminalPane::term_config`): a reattach starts replaying
+            // into this `Term` at once, and a program's replayed request for
+            // the protocol must not be dropped. Turning it off there clears
+            // whatever was pushed meanwhile.
+            kitty_keyboard: true,
             ..TermConfig::default()
         };
         let term = Arc::new(FairMutex::new(Term::new(term_config, &size, proxy.clone())));
@@ -974,5 +980,37 @@ mod tests {
             "the output sent just before the exit:\n{}",
             visible_text(&session)
         );
+    }
+
+    /// A fresh session lets a program turn on the kitty keyboard protocol
+    /// before any pane has applied its config.
+    #[test]
+    fn program_can_turn_on_the_kitty_keyboard_protocol() {
+        use alacritty_terminal::term::TermMode;
+        let size = TermSize {
+            columns: 80,
+            screen_lines: 24,
+            cell_width: 8.0,
+            cell_height: 16.0,
+            scale: 1.0,
+        };
+        let options = SessionOptions {
+            program: "/bin/sh".into(),
+            args: vec!["-c".into(), "printf '\\033[>1u'; sleep 5".into()],
+            working_directory: None,
+            scrollback: 100,
+            env: HashMap::new(),
+            images: false,
+        };
+        let (session, _rx) = TerminalSession::spawn(options, size).expect("spawn sh");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let asked = || {
+            let mode = *session.term.lock().mode();
+            mode.contains(TermMode::DISAMBIGUATE_ESC_CODES)
+        };
+        while !asked() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(asked(), "the program's `CSI > 1 u` was ignored");
     }
 }

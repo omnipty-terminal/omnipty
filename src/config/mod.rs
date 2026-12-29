@@ -265,6 +265,7 @@ args           = ["-l"]
 scrollback     = 10000
 option_as_meta = "none"       # none | left | right | both
                               # (left/right currently behave like "both")
+kitty_keyboard = true         # programs may opt in to the kitty keyboard protocol
 integration    = true         # OSC 133 markers + silent cd from the file tree.
                               # Independent of [prompt]: keep your own prompt
                               # (starship, p10k) and still get integration.
