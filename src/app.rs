@@ -1192,7 +1192,7 @@ impl OmniPTY {
                     .is_some_and(|w| w.persist),
             attach,
         };
-        let pane = cx.new(|cx| TerminalPane::new(config, theme, cwd, command, launch, cx));
+        let pane = cx.new(|cx| TerminalPane::new(config, theme, cwd, command, launch, window, cx));
         let tree_root = self.tree.read(cx).root.clone();
         pane.update(cx, |t, _| t.tree_root = Some(tree_root));
         let subscription = cx.subscribe_in(&pane, window, Self::on_terminal_event);

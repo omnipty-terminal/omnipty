@@ -1013,4 +1013,29 @@ mod tests {
         }
         assert!(asked(), "the program's `CSI > 1 u` was ignored");
     }
+
+    /// More `CSI > u` pushes than the mode stack holds drop the oldest.
+    /// alacritty_terminal 0.26.0 panicked here, which aborts a release
+    /// build, and a pinned pane's replay then did it again on every launch.
+    #[test]
+    fn keyboard_mode_stack_overflow_is_survived() {
+        use alacritty_terminal::event::VoidListener;
+        use alacritty_terminal::term::TermMode;
+        use alacritty_terminal::vte::ansi::Processor;
+        let size = TermSize {
+            columns: 80,
+            screen_lines: 24,
+            cell_width: 8.0,
+            cell_height: 16.0,
+            scale: 1.0,
+        };
+        let config = TermConfig {
+            kitty_keyboard: true,
+            ..TermConfig::default()
+        };
+        let mut term = Term::new(config, &size, VoidListener);
+        let mut parser: Processor = Processor::new();
+        parser.advance(&mut term, "\x1b[>1u".repeat(4097).as_bytes());
+        assert!(term.mode().contains(TermMode::DISAMBIGUATE_ESC_CODES));
+    }
 }

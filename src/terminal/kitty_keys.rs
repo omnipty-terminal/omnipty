@@ -3,6 +3,8 @@
 //! flags a program pushed and reflects them in `TermMode`; this turns a key
 //! event into the bytes those flags call for.
 
+use std::collections::{HashMap, HashSet};
+
 use alacritty_terminal::term::TermMode;
 use gpui::Keystroke;
 
@@ -185,6 +187,70 @@ fn functional(key: &str) -> Option<(u32, char)> {
             (57376 + n - 13, 'u')
         }
     })
+}
+
+/// The keys a program has been told are down, so each press gets one release
+/// and nothing is released that was never pressed.
+#[derive(Default)]
+pub struct Held {
+    /// The name each key was pressed under, by its [`base`] name.
+    down: HashMap<String, String>,
+    /// Keys let go while a chord (`ctrl-w …`) held their press back.
+    early: HashSet<String>,
+}
+
+impl Held {
+    /// A press of a key that is already down is a repeat. X11 doesn't mark
+    /// them: GPUI drops the release the server makes up and passes the press
+    /// on as a first one.
+    // ponytail: when X11 delivers that release and press in separate reads
+    // GPUI lets the release through and the repeat goes out as a release and
+    // a press. Hold releases back a few ms here if that turns out to matter.
+    pub fn is_down(&self, key: &str) -> bool {
+        self.down.contains_key(&base(key))
+    }
+
+    /// The program was sent this key's press. True when its release has
+    /// come already, so it is due now: a chord that fell through hands back
+    /// the keys it swallowed, by then let go.
+    pub fn press(&mut self, key: &str) -> bool {
+        let name = base(key);
+        if self.early.remove(&name) {
+            return true;
+        }
+        self.down.insert(name, key.to_owned());
+        false
+    }
+
+    /// The name this key was pressed under, if the program saw its press.
+    /// `pending` is the chord in progress, whose presses may come later.
+    pub fn release(&mut self, key: &str, pending: &[Keystroke]) -> Option<String> {
+        let name = base(key);
+        if pending.is_empty() {
+            // Whatever a chord held back has been delivered or dropped.
+            self.early.clear();
+        }
+        let pressed = self.down.remove(&name);
+        if pressed.is_none() && pending.iter().any(|held_back| base(&held_back.key) == name) {
+            self.early.insert(name);
+        }
+        pressed
+    }
+}
+
+/// One name for a key whether or not shift is down. GPUI names a symbol key
+/// by the character it types, so `1` pressed with shift is `!`, and is `1`
+/// again when shift is let go before it.
+// ponytail: US layout, like `keys::shifted`. On another layout a symbol key
+// let go after shift gets no release, until the pane loses focus.
+fn base(key: &str) -> String {
+    keys::single_char(key)
+        .and_then(|ch| {
+            "`1234567890-=[]\\;',./"
+                .chars()
+                .find(|&unshifted| keys::shifted(unshifted) == ch)
+        })
+        .map_or_else(|| key.to_owned(), String::from)
 }
 
 #[cfg(test)]
@@ -372,5 +438,35 @@ mod tests {
             encode(&ks("ctrl-a", None), Release, EVENTS, OptionAsMeta::Both),
             Some(b"\x1b[97;5:3u".to_vec())
         );
+    }
+
+    #[test]
+    fn presses_and_releases_pair_up() {
+        let mut held = Held::default();
+        // Shift let go first: the release arrives under the unshifted name.
+        assert!(!held.press("!"));
+        assert_eq!(held.release("1", &[]), Some("!".into()));
+        assert_eq!(held.release("1", &[]), None);
+        // And the other way round.
+        held.press("1");
+        assert_eq!(held.release("!", &[]), Some("1".into()));
+
+        // Down again with no release in between: a repeat.
+        assert!(!held.is_down("w"));
+        held.press("w");
+        assert!(held.is_down("w"));
+        assert_eq!(held.release("w", &[]), Some("w".into()));
+
+        // `ctrl-w` waits for the rest of a chord, `w` is let go, the chord
+        // falls through: the press arrives owing its release.
+        let chord = [ks("ctrl-w", None)];
+        assert_eq!(held.release("w", &chord), None);
+        assert!(held.press("w"));
+        assert!(!held.is_down("w"));
+
+        // A chord that ran its binding leaves nothing owed.
+        assert_eq!(held.release("w", &chord), None);
+        assert_eq!(held.release("h", &[]), None);
+        assert!(!held.press("w"));
     }
 }

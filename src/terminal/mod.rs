@@ -15,7 +15,7 @@ pub mod scan;
 pub mod session;
 pub mod sixel;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -34,7 +34,7 @@ use gpui::{
     App, Bounds, ClipboardItem, Context, EventEmitter, ExternalPaths, FocusHandle, Focusable,
     InteractiveElement, IntoElement, KeyDownEvent, KeyUpEvent, Keystroke, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Render, ScrollDelta,
-    ScrollEvent, ShapedLine, Styled, Window, div,
+    ScrollEvent, ShapedLine, Styled, Subscription, Window, div,
 };
 
 use crate::config::schema::{BellMode, CursorStyleName};
@@ -50,7 +50,7 @@ pub use commands::{Command, CommandLog};
 use element::TerminalElement;
 use graphics::GraphicsEvent;
 use images::ImageStore;
-use kitty_keys::KeyKind;
+use kitty_keys::{Held, KeyKind};
 pub use osc::{Marker, MarkerKind};
 use placeholder::{PLACEHOLDER, strip_placeholders};
 pub use process::ForegroundProcess;
@@ -387,7 +387,10 @@ pub struct TerminalPane {
     pub broadcast: bool,
     /// Keys whose press went to the shell, so only those have their release
     /// reported: never the tail of an app binding.
-    pressed: HashSet<String>,
+    held: Held,
+    /// Forgets `held` when the pane or its window stops getting keys: the
+    /// releases go elsewhere.
+    _key_focus: Subscription,
     /// What's running on the PTY, refreshed on output.
     pub foreground: Option<ForegroundProcess>,
     last_foreground_poll: Instant,
@@ -518,8 +521,10 @@ impl TerminalPane {
         working_dir: PathBuf,
         command: Option<Vec<String>>,
         launch: PaneSession,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let focus_handle = cx.focus_handle();
         let log = CommandLog::new(config.commands.max_entries.max(1));
         let mut this = Self {
             session: None,
@@ -534,7 +539,7 @@ impl TerminalPane {
             title: "omnipty".into(),
             cwd: Some(working_dir.clone()),
             child_exited: None,
-            focus_handle: cx.focus_handle(),
+            focus_handle: focus_handle.clone(),
             config,
             theme,
             font_delta: 0.0,
@@ -570,7 +575,10 @@ impl TerminalPane {
             hover: None,
             hover_url: None,
             broadcast: false,
-            pressed: HashSet::new(),
+            held: Held::default(),
+            _key_focus: cx.on_blur(&focus_handle, window, |pane, _, _| {
+                pane.held = Held::default();
+            }),
             foreground: None,
             last_foreground_poll: Instant::now(),
             foreground_poll_scheduled: false,
@@ -775,6 +783,7 @@ impl TerminalPane {
     ) {
         session.set_term_options(self.term_config());
         self.session = Some(session);
+        self.held = Held::default();
         self.child_exited = None;
         self.vi = None;
         self.foreground = None;
@@ -2192,7 +2201,8 @@ impl TerminalPane {
         let Some(session) = &self.session else { return };
         let mode = *session.term.lock().mode();
         let option_as_meta = self.config.shell.option_as_meta;
-        let kind = if event.is_held {
+        let key = &event.keystroke.key;
+        let kind = if event.is_held || self.held.is_down(key) {
             KeyKind::Repeat
         } else {
             KeyKind::Press
@@ -2204,8 +2214,10 @@ impl TerminalPane {
                     kind,
                 });
             }
-            self.pressed.insert(event.keystroke.key.clone());
             session.write_input(bytes);
+            if self.held.press(key) {
+                self.release_key(&event.keystroke, cx);
+            }
             let mut term = session.term.lock();
             // Typing snaps you out of scrollback.
             if term.grid().display_offset() != 0 {
@@ -2486,23 +2498,29 @@ impl TerminalPane {
     /// Key releases, for a program that asked for them (the kitty keyboard
     /// protocol's "report event types"), and only for keys whose press it
     /// was sent.
-    fn on_key_up(&mut self, event: &KeyUpEvent, _window: &mut Window, cx: &mut Context<Self>) {
-        if !self.pressed.remove(&event.keystroke.key) || self.search.is_some() || self.vi.is_some()
-        {
+    fn on_key_up(&mut self, event: &KeyUpEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let pending = window.pending_input_keystrokes().unwrap_or_default();
+        let Some(pressed_as) = self.held.release(&event.keystroke.key, pending) else {
             return;
-        }
+        };
+        let mut keystroke = event.keystroke.clone();
+        keystroke.key = pressed_as;
+        self.release_key(&keystroke, cx);
+    }
+
+    /// Report a key's release to this pane's program, and to the panes it
+    /// broadcasts to.
+    fn release_key(&self, keystroke: &Keystroke, cx: &mut Context<Self>) {
         if self.broadcast {
             cx.emit(TerminalEvent::Key {
-                keystroke: event.keystroke.clone(),
+                keystroke: keystroke.clone(),
                 kind: KeyKind::Release,
             });
         }
         let Some(session) = &self.session else { return };
         let mode = *session.term.lock().mode();
         let option_as_meta = self.config.shell.option_as_meta;
-        if let Some(bytes) =
-            kitty_keys::encode(&event.keystroke, KeyKind::Release, mode, option_as_meta)
-        {
+        if let Some(bytes) = kitty_keys::encode(keystroke, KeyKind::Release, mode, option_as_meta) {
             session.write_input(bytes);
         }
     }
