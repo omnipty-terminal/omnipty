@@ -345,7 +345,7 @@ persist_sessions     = true   # keep shells running in a background session serv
 #          | ethereal | everforest | flexoki-light | hackerman | kanagawa
 #          | last-horizon | lumon | lupine | matte-black | miasma | osaka-jade
 #          | retro-82 | ristretto | rose-pine-dawn | solitude | vantablack | white
-preset = "catppuccin-mocha"
+preset = "omnipty"
 # Follow the system appearance instead, switching between two presets:
 # follow_system = true
 # preset_dark   = "catppuccin-mocha"
