@@ -4,6 +4,7 @@ on:
   push:
     branches: [main, staging, dev]
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -16,7 +17,8 @@ env:
 jobs:
   macos:
     name: macOS (build + test)
-    runs-on: macos-latest
+    if: github.event_name != 'push' || github.ref_name == 'staging'
+    runs-on: blacksmith-6vcpu-macos-26
     steps:
       - uses: actions/checkout@v4
       - name: Install Rust
