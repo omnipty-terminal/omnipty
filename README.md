@@ -99,30 +99,22 @@ feature plus [configuration](https://omnipty.com/docs/configuration/),
 [honest comparison](https://omnipty.com/compare/) with iTerm2, Ghostty, kitty, WezTerm,
 Alacritty, and Warp.
 
-## Roadmap/Goals
+## Roadmap
 
-OmniPTY is already packed with features that developers typically tack on.
+What's being worked on and what's planned. It's not exhaustive, and smaller features and
+fixes land along the way; the [changelog](https://omnipty.com/changelog/) has everything
+that's already shipped.
 
-This short roadmap and goals list serves as the next steps to making OmniPTY even better and reach more developers
-while simultaneously catching potential errors instantly as they occur and release a fix.
+| Goal | Status |
+| --- | --- |
+| Windows port | [Closed beta](https://beta.omnipty.com) |
+| Kitty keyboard protocol and IME text input | Planned |
+| `omnipty attach`: attach to a session over ssh | Planned |
+| Configurable status bar segments | Planned |
+| Custom theme files | Planned |
+| Deeper fish and Nushell integration | Planned |
 
-| # | Goal | Status |
-| :-: | ----------------------------------------------------- | :----: |
-| 1 | Rename to OmniPTY | ✅ |
-| 2 | Add Sentry for Error/Crash reporting | ✅ |
-| 3 | Global workspace/tab/pane name search and jump-to | ✅ |
-| 4 | Windows port | 🧪 [Closed beta](https://beta.omnipty.com) |
-| 5 | Add a settings window | ✅ |
-| 6 | Update gpui to v 0.3.0 | ✅ |
-| 7 | Kitty keyboard protocol & IME text input | ❌ |
-| 8 | `omnipty attach` - session attaching over ssh | ❌ |
-| 9 | Configurable status bar - status bar segments | ❌ |
-| 10 | Custom theme files | ❌ |
-| 11 | Deeper fish & Nushell integration | ❌ |
-
-As OmniPTY grows, so will this list. It is also non-inclusive, so there may be smaller feature adds and fixes not listed here.
-
-If you have any feature requests, see the feature requests section.
+Missing something? [Request a feature](#issues-and-feature-requests).
 
 ## Contributing
 
