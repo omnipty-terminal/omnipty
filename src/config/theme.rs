@@ -255,7 +255,7 @@ impl Theme {
         let (preset_name, base) = name
             .and_then(canonical_preset)
             .map(|p| (p, preset(p).unwrap()))
-            .unwrap_or(("catppuccin-mocha", &CATPPUCCIN_MOCHA));
+            .unwrap_or(("omnipty", &OMNIPTY));
         let pick = |explicit: &Option<String>, base_ix: usize| -> Hsla {
             explicit
                 .as_deref()
@@ -393,7 +393,7 @@ mod tests {
             follow_system: true,
             ..Default::default()
         };
-        assert_eq!(Theme::resolve(&bare, true).preset, "catppuccin-mocha");
+        assert_eq!(Theme::resolve(&bare, true).preset, "omnipty");
         assert_eq!(Theme::resolve(&bare, false).preset, "catppuccin-latte");
     }
 }
