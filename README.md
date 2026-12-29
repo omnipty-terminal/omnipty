@@ -108,7 +108,7 @@ that's already shipped.
 | Goal | Status |
 | --- | --- |
 | Windows port | [Closed beta](https://beta.omnipty.com) |
-| Kitty keyboard protocol and IME text input | Planned |
+| Kitty keyboard protocol and IME text input | In Progress |
 | `omnipty attach`: attach to a session over ssh | Planned |
 | Configurable status bar segments | Planned |
 | Custom theme files | Planned |
