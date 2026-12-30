@@ -19,6 +19,13 @@ write for users: what changed and why it matters, not which files moved.
   releases. Nothing changes for a program that doesn't ask for it.
   `kitty_keyboard = false` under `[shell]` turns it off.
 
+### Changed
+
+- **The default theme is now `omnipty`,** the rust-toned palette, instead of
+  `catppuccin-mocha`. New config files start with it. An existing one keeps the
+  theme it names; only a config with no `preset` changes. To keep the old look
+  there, set `preset = "catppuccin-mocha"` under `[colors]`.
+
 ## [0.10.4] - 2026-12-28
 
 ### Changed
@@ -182,7 +189,7 @@ write for users: what changed and why it matters, not which files moved.
   line between them; the share is remembered across launches, and
   double-clicking it snaps back to `tree.height` (a percentage of the drawer
   for the tree, 50 by default). The workspaces list now scrolls when there
-  are more than fit. (requested by [@jollytoad](https://github.com/jollytoad) 
+  are more than fit. (requested by [@jollytoad](https://github.com/jollytoad)
   via OmniPTY [Discord](https://discord.gg/APV9FYGgeh))
 
 ### Fixed
