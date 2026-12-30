@@ -16,8 +16,10 @@ write for users: what changed and why it matters, not which files moved.
 - **The kitty keyboard protocol.** Programs that use it (Neovim, Helix, fish 4)
   can now tell `ctrl-i` from Tab, `ctrl-m` from Enter and Escape from `ctrl-[`,
   see `ctrl-shift` and `alt` chords as you typed them, and get key repeats and
-  releases. Nothing changes for a program that doesn't ask for it.
-  `kitty_keyboard = false` under `[shell]` turns it off.
+  releases. Nothing changes for a program that doesn't ask for it. On macOS,
+  Option still types characters like `å` unless you set `option_as_meta`, so
+  set that to use `alt` chords. `kitty_keyboard = false` under `[shell]` turns
+  the protocol off.
 
 ### Changed
 
