@@ -26,14 +26,24 @@
 </p>
 
 <p align="center">
-  <img src="assets/screenshots/main.webp" alt="OmniPTY: the file tree drawer with its workspaces panel, two tabs above three split panes running git status, cargo test and cargo run, and a git-aware status bar" />
+  <img src="assets/screenshots/main.webp" alt="OmniPTY: the file tree drawer with three pinned workspaces below it, two tabs above three split panes, one with an orbit diagram drawn inline and the others running cargo test and cargo run, and a git-aware status bar" />
+</p>
+
+```sh
+brew install --cask omnipty-terminal/tap/omnipty
+```
+
+<p align="center">
+  macOS 12 or later. For the DMG, Linux, and the Windows beta, see <a href="#download">Download</a>.
 </p>
 
 ## About
 
-If your terminal is really a terminal plus a stack of add-ons (tmux for splits and
-sessions, a file manager in another pane, a prompt framework, a copy-mode plugin),
-OmniPTY builds those in, all configured from one TOML file that reloads when you save.
+OmniPTY is a terminal with the tmux parts built in. Pin a workspace, quit the app, and your
+shells are still running when you come back, with the same layout and scrollback.
+
+Splits, a file tree, a prompt, and a vim copy mode are built in too, all configured from one
+TOML file that reloads when you save.
 
 It's GPU-rendered on [GPUI](https://www.gpui.rs) (Zed's UI framework), with
 [`alacritty_terminal`](https://crates.io/crates/alacritty_terminal) doing the emulation,
@@ -43,17 +53,14 @@ yes to [crash reports](https://omnipty.com/docs/configuration/#crash_reports) (s
 version, OS, a start/stop ping per launch; never anything from a terminal) when it asks on
 first launch.
 
-OmniPTY was called Oxide until 0.9.0. Installed copies carry themselves across on update;
-see [upgrading from Oxide](https://omnipty.com/docs/install/#from-oxide) for Homebrew and dotfiles.
-
 ## What sets it apart
 
+- **Workspaces that outlive the window.** Named sets of tabs and splits. Pin one and its
+  shells keep running when you quit, the way tmux's do; it reopens with the same layout,
+  scrollback, and running programs.
 - **A file tree that follows you.** A vim-driven drawer beside your panes that re-roots
   when your shell `cd`s. `y` drops the selected path at the prompt, and `cmd-click` on a
   `path:line` in output opens your editor at that line.
-- **Workspaces instead of tmux sessions.** Named sets of tabs and splits. Pin one and its
-  shells keep running when you quit, tmux-style; it reopens with the same layout,
-  scrollback, and running programs.
 - **tmux reflexes, no tmux.** `ctrl-w` splits, zoom, broadcast input, and a vim copy mode
   over the scrollback.
 - **It knows what your commands did.** Run time in the status bar, a red flash when a
@@ -85,6 +92,9 @@ installs into `~/.local` with `./install.sh`, and Arch users can build the pacma
 **Windows** 10 (1903) or later and Windows 11, x64: in a **closed beta**.
 [Request access at beta.omnipty.com](https://beta.omnipty.com); approved testers get a key by
 email that unlocks the signed installer.
+
+OmniPTY was called Oxide until 0.9.0. Installed copies carry themselves across on update;
+see [upgrading from Oxide](https://omnipty.com/docs/install/#from-oxide) for Homebrew and dotfiles.
 
 Requirements, every install route, and building from source are in the
 [install docs](https://omnipty.com/docs/install/).
