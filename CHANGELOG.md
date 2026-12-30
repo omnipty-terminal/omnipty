@@ -11,6 +11,13 @@ write for users: what changed and why it matters, not which files moved.
 
 ## [Unreleased]
 
+### Changed
+
+- **The default theme is now `omnipty`,** the rust-toned palette, instead of
+  `catppuccin-mocha`. New config files start with it. An existing one keeps the
+  theme it names; only a config with no `preset` changes. To keep the old look
+  there, set `preset = "catppuccin-mocha"` under `[colors]`.
+
 ## [0.10.4] - 2026-12-28
 
 ### Changed
