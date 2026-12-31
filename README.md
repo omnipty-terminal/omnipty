@@ -63,9 +63,9 @@ first launch.
   `path:line` in output opens your editor at that line.
 - **tmux reflexes, no tmux.** `ctrl-w` splits, zoom, broadcast input, and a vim copy mode
   over the scrollback.
-- **It knows what your commands did.** Run time in the status bar, a red flash when a
-  background pane fails, desktop notifications for long or failed commands, and history
-  searchable across every pane.
+- **It knows what your commands did.** Run time in the status bar, a border that turns
+  red for a moment when a command fails in another pane, desktop notifications for long
+  commands (and every failure, if you like), and history searchable across every pane.
 - **It knows where you are.** Git branch and status in the status bar; `ssh` sessions show
   the host, and a per-host accent can put a red border on production.
 - **Images inline.** kitty, iTerm2, and sixel graphics, living in the scrollback like text.
