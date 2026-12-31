@@ -53,6 +53,10 @@ yes to [crash reports](https://omnipty.com/docs/configuration/#crash_reports) (s
 version, OS, a start/stop ping per launch; never anything from a terminal) when it asks on
 first launch.
 
+<p align="center">
+  <img src="assets/screenshots/explainer.gif" width="800" alt="Simplified animation of OmniPTY: a terminal opens a drawer with files and workspaces, splits into panes, and pins a workspace; the app quits while its shells keep running, then reopens where it left off" />
+</p>
+
 ## What sets it apart
 
 - **Workspaces that outlive the window.** Named sets of tabs and splits. Pin one and its
