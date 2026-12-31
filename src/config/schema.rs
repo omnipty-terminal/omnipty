@@ -681,6 +681,9 @@ pub struct ShellConfig {
     pub args: Vec<String>,
     pub scrollback: usize,
     pub option_as_meta: OptionAsMeta,
+    /// Let programs turn on the kitty keyboard protocol. Off, their requests
+    /// are ignored and they fall back to legacy key encoding.
+    pub kitty_keyboard: bool,
     /// Install the shell-integration hooks (OSC 133 markers and the silent-cd
     /// widget). Independent of prompt styling — keep your own prompt and still
     /// get integration.
@@ -694,6 +697,7 @@ impl Default for ShellConfig {
             args: vec!["-l".into()],
             scrollback: 10_000,
             option_as_meta: OptionAsMeta::None,
+            kitty_keyboard: true,
             integration: true,
         }
     }

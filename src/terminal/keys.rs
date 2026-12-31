@@ -1,12 +1,19 @@
 use alacritty_terminal::term::TermMode;
 use gpui::Keystroke;
 
+use super::kitty_keys::KeyKind;
 use crate::config::schema::OptionAsMeta;
 
 /// Encode a GPUI keystroke into the byte sequence the PTY expects.
 /// Returns None for keys that must not reach the shell (anything with cmd,
-/// bare modifiers, unrecognized named keys).
+/// bare modifiers, unrecognized named keys). A key press: repeats and
+/// releases go through `kitty_keys::encode`, which lands here when the
+/// program asked for nothing more than the legacy bytes.
 pub fn to_bytes(ks: &Keystroke, mode: &TermMode, option_as_meta: OptionAsMeta) -> Option<Vec<u8>> {
+    // A program that asked for the kitty keyboard protocol gets its encoding.
+    if mode.intersects(TermMode::KITTY_KEYBOARD_PROTOCOL) {
+        return super::kitty_keys::encode(ks, KeyKind::Press, *mode, option_as_meta);
+    }
     let mods = &ks.modifiers;
     // cmd never reaches the PTY; it belongs to the app.
     if mods.platform || mods.function {
@@ -144,7 +151,7 @@ pub fn to_bytes(ks: &Keystroke, mode: &TermMode, option_as_meta: OptionAsMeta) -
     Some(ch.to_string().into_bytes())
 }
 
-fn single_char(key: &str) -> Option<char> {
+pub(super) fn single_char(key: &str) -> Option<char> {
     let mut chars = key.chars();
     let ch = chars.next()?;
     if chars.next().is_some() {
@@ -156,7 +163,7 @@ fn single_char(key: &str) -> Option<char> {
 
 /// Best-effort US-layout shift mapping, used only when the platform did not
 /// hand us a composed key_char.
-fn shifted(ch: char) -> char {
+pub(super) fn shifted(ch: char) -> char {
     match ch {
         'a'..='z' => ch.to_ascii_uppercase(),
         '1' => '!',

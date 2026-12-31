@@ -9,7 +9,10 @@ gpui = "=0.3.0"
 # Its defaults leave out the text system (macOS) and both Linux backends:
 # without `font-kit` every glyph is drawn by a no-op and the app shows no text.
 gpui_platform = { version = "=0.3.0", features = ["font-kit", "wayland", "x11"] }
-alacritty_terminal = "=0.26.0"
+# 0.26.0 plus five upstream fixes, pinned at the one that matters here: the
+# released crate panics on the 4097th kitty keyboard mode push (`CSI > u`),
+# which any program's output can send. Back to crates.io at the next release.
+alacritty_terminal = { git = "https://github.com/alacritty/alacritty", rev = "542147067dd016fc5f49120ef0ba605a98a4e3a7" }
 # Same version alacritty_terminal uses; drives our own PTY event loop.
 polling = "3"
 futures = "0.3"

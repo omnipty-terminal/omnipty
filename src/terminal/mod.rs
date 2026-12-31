@@ -6,6 +6,7 @@ pub mod event_loop;
 pub mod graphics;
 pub mod images;
 pub mod keys;
+pub mod kitty_keys;
 pub mod osc;
 pub mod placeholder;
 pub mod process;
@@ -31,9 +32,9 @@ use futures::StreamExt;
 use gpui::prelude::FluentBuilder;
 use gpui::{
     App, Bounds, ClipboardItem, Context, EventEmitter, ExternalPaths, FocusHandle, Focusable,
-    InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, ParentElement, Pixels, Render, ScrollDelta, ScrollEvent, ShapedLine, Styled,
-    Window, div,
+    InteractiveElement, IntoElement, KeyDownEvent, KeyUpEvent, Keystroke, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Render, ScrollDelta,
+    ScrollEvent, ShapedLine, Styled, Subscription, Window, div,
 };
 
 use crate::config::schema::{BellMode, CursorStyleName};
@@ -49,6 +50,7 @@ pub use commands::{Command, CommandLog};
 use element::TerminalElement;
 use graphics::GraphicsEvent;
 use images::ImageStore;
+use kitty_keys::{Held, KeyKind};
 pub use osc::{Marker, MarkerKind};
 use placeholder::{PLACEHOLDER, strip_placeholders};
 pub use process::ForegroundProcess;
@@ -143,6 +145,13 @@ fn on_path(bin: &str) -> bool {
 }
 
 pub enum TerminalEvent {
+    /// A key went to the shell while the tab broadcasts. Each sibling
+    /// encodes it for what its own program asked for, so this carries the
+    /// keystroke rather than this pane's bytes.
+    Key {
+        keystroke: Keystroke,
+        kind: KeyKind,
+    },
     /// The shell exited, with its status. The owning window decides whether
     /// to close the pane.
     Exited(Option<i32>),
@@ -176,9 +185,9 @@ pub enum TerminalEvent {
     },
     /// cmd-click on a directory: point the tree there.
     RevealDir(PathBuf),
-    /// Bytes the user typed or pasted while broadcast is on, for the owner
-    /// to fan out to the tab's other panes. This pane has already written
-    /// them to its own shell.
+    /// Bytes the user pasted while broadcast is on, for the owner to fan
+    /// out to the tab's other panes. This pane has already written them to
+    /// its own shell. Keys go as `Key`.
     Input(Vec<u8>),
     /// Something to say in the window banner ("copy mode needs the primary
     /// screen").
@@ -376,6 +385,12 @@ pub struct TerminalPane {
     /// Keystrokes and pastes are echoed to the tab's other panes. Set by
     /// the owner; the pane only reports its input.
     pub broadcast: bool,
+    /// Keys whose press went to the shell, so only those have their release
+    /// reported: never the tail of an app binding.
+    held: Held,
+    /// Forgets `held` when the pane or its window stops getting keys: the
+    /// releases go elsewhere.
+    _key_focus: Subscription,
     /// What's running on the PTY, refreshed on output.
     pub foreground: Option<ForegroundProcess>,
     last_foreground_poll: Instant,
@@ -506,8 +521,10 @@ impl TerminalPane {
         working_dir: PathBuf,
         command: Option<Vec<String>>,
         launch: PaneSession,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let focus_handle = cx.focus_handle();
         let log = CommandLog::new(config.commands.max_entries.max(1));
         let mut this = Self {
             session: None,
@@ -522,7 +539,7 @@ impl TerminalPane {
             title: "omnipty".into(),
             cwd: Some(working_dir.clone()),
             child_exited: None,
-            focus_handle: cx.focus_handle(),
+            focus_handle: focus_handle.clone(),
             config,
             theme,
             font_delta: 0.0,
@@ -558,6 +575,10 @@ impl TerminalPane {
             hover: None,
             hover_url: None,
             broadcast: false,
+            held: Held::default(),
+            _key_focus: cx.on_blur(&focus_handle, window, |pane, _, _| {
+                pane.held = Held::default();
+            }),
             foreground: None,
             last_foreground_poll: Instant::now(),
             foreground_poll_scheduled: false,
@@ -591,7 +612,8 @@ impl TerminalPane {
 
     pub fn set_config(&mut self, config: Rc<Config>, theme: Rc<Theme>, cx: &mut Context<Self>) {
         let term_changed = config.cursor != self.config.cursor
-            || config.shell.scrollback != self.config.shell.scrollback;
+            || config.shell.scrollback != self.config.shell.scrollback
+            || config.shell.kitty_keyboard != self.config.shell.kitty_keyboard;
         let images_changed = config.images != self.config.images;
         self.config = config;
         self.theme = theme;
@@ -609,9 +631,10 @@ impl TerminalPane {
         cx.notify();
     }
 
-    /// Alacritty's terminal options from the config: scrollback and the
-    /// cursor the shell starts with. DECSCUSR from a program overrides the
-    /// shape until it resets it; copy mode always shows a steady block.
+    /// Alacritty's terminal options from the config: scrollback, whether
+    /// programs may turn on the kitty keyboard protocol, and the cursor the
+    /// shell starts with. DECSCUSR from a program overrides the shape until
+    /// it resets it; copy mode always shows a steady block.
     fn term_config(&self) -> TermConfig {
         let cursor = &self.config.cursor;
         let shape = match cursor.style {
@@ -621,6 +644,7 @@ impl TerminalPane {
         };
         TermConfig {
             scrolling_history: self.config.shell.scrollback,
+            kitty_keyboard: self.config.shell.kitty_keyboard,
             default_cursor_style: CursorStyle {
                 shape,
                 blinking: cursor.blink,
@@ -759,6 +783,7 @@ impl TerminalPane {
     ) {
         session.set_term_options(self.term_config());
         self.session = Some(session);
+        self.held = Held::default();
         self.child_exited = None;
         self.vi = None;
         self.foreground = None;
@@ -1717,8 +1742,19 @@ impl TerminalPane {
         cx.notify();
     }
 
-    /// Bytes to the shell, bypassing the local key handling: how broadcast
-    /// input from a sibling pane arrives.
+    /// A key broadcast from a sibling pane, encoded for what this pane's
+    /// program asked for.
+    pub fn write_key(&mut self, keystroke: &Keystroke, kind: KeyKind) {
+        let Some(session) = &self.session else { return };
+        let mode = *session.term.lock().mode();
+        let option_as_meta = self.config.shell.option_as_meta;
+        if let Some(bytes) = kitty_keys::encode(keystroke, kind, mode, option_as_meta) {
+            self.write_raw(bytes);
+        }
+    }
+
+    /// Bytes to the shell, bypassing the local key handling: how a paste
+    /// broadcast from a sibling pane arrives.
     pub fn write_raw(&mut self, bytes: Vec<u8>) {
         if let Some(session) = &self.session {
             session.write_input(bytes);
@@ -2165,11 +2201,23 @@ impl TerminalPane {
         let Some(session) = &self.session else { return };
         let mode = *session.term.lock().mode();
         let option_as_meta = self.config.shell.option_as_meta;
-        if let Some(bytes) = keys::to_bytes(&event.keystroke, &mode, option_as_meta) {
+        let key = &event.keystroke.key;
+        let kind = if event.is_held || self.held.is_down(key) {
+            KeyKind::Repeat
+        } else {
+            KeyKind::Press
+        };
+        if let Some(bytes) = kitty_keys::encode(&event.keystroke, kind, mode, option_as_meta) {
             if self.broadcast {
-                cx.emit(TerminalEvent::Input(bytes.clone()));
+                cx.emit(TerminalEvent::Key {
+                    keystroke: event.keystroke.clone(),
+                    kind,
+                });
             }
             session.write_input(bytes);
+            if self.held.press(key) {
+                self.release_key(&event.keystroke, cx);
+            }
             let mut term = session.term.lock();
             // Typing snaps you out of scrollback.
             if term.grid().display_offset() != 0 {
@@ -2445,6 +2493,36 @@ impl TerminalPane {
         term.scroll_display(Scroll::Bottom);
         drop(term);
         cx.notify();
+    }
+
+    /// Key releases, for a program that asked for them (the kitty keyboard
+    /// protocol's "report event types"), and only for keys whose press it
+    /// was sent.
+    fn on_key_up(&mut self, event: &KeyUpEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let pending = window.pending_input_keystrokes().unwrap_or_default();
+        let Some(pressed_as) = self.held.release(&event.keystroke.key, pending) else {
+            return;
+        };
+        let mut keystroke = event.keystroke.clone();
+        keystroke.key = pressed_as;
+        self.release_key(&keystroke, cx);
+    }
+
+    /// Report a key's release to this pane's program, and to the panes it
+    /// broadcasts to.
+    fn release_key(&self, keystroke: &Keystroke, cx: &mut Context<Self>) {
+        if self.broadcast {
+            cx.emit(TerminalEvent::Key {
+                keystroke: keystroke.clone(),
+                kind: KeyKind::Release,
+            });
+        }
+        let Some(session) = &self.session else { return };
+        let mode = *session.term.lock().mode();
+        let option_as_meta = self.config.shell.option_as_meta;
+        if let Some(bytes) = kitty_keys::encode(keystroke, KeyKind::Release, mode, option_as_meta) {
+            session.write_input(bytes);
+        }
     }
 
     fn paste(&mut self, _: &Paste, _window: &mut Window, cx: &mut Context<Self>) {
@@ -3089,6 +3167,7 @@ impl Render for TerminalPane {
             .on_action(cx.listener(Self::copy_last_command))
             .on_action(cx.listener(Self::copy_last_block))
             .on_key_down(cx.listener(Self::on_key_down))
+            .on_key_up(cx.listener(Self::on_key_up))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_down(MouseButton::Middle, cx.listener(Self::on_middle_click))
             .on_mouse_move(cx.listener(Self::on_mouse_move))

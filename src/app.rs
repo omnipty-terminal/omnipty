@@ -1192,7 +1192,7 @@ impl OmniPTY {
                     .is_some_and(|w| w.persist),
             attach,
         };
-        let pane = cx.new(|cx| TerminalPane::new(config, theme, cwd, command, launch, cx));
+        let pane = cx.new(|cx| TerminalPane::new(config, theme, cwd, command, launch, window, cx));
         let tree_root = self.tree.read(cx).root.clone();
         pane.update(cx, |t, _| t.tree_root = Some(tree_root));
         let subscription = cx.subscribe_in(&pane, window, Self::on_terminal_event);
@@ -1425,7 +1425,12 @@ impl OmniPTY {
     }
 
     /// Input from one pane, echoed to the others in its tab.
-    fn broadcast_input(&mut self, from: PaneId, bytes: &[u8], cx: &mut Context<Self>) {
+    fn broadcast_input(
+        &mut self,
+        from: PaneId,
+        cx: &mut Context<Self>,
+        write: impl Fn(&mut TerminalPane),
+    ) {
         let Some((wix, tix)) = self.locate_pane(from) else {
             return;
         };
@@ -1437,7 +1442,7 @@ impl OmniPTY {
             if id != from
                 && let Some(pane) = self.panes.get(&id)
             {
-                pane.update(cx, |t, _| t.write_raw(bytes.to_vec()));
+                pane.update(cx, |t, _| write(t));
             }
         }
     }
@@ -2634,7 +2639,12 @@ impl OmniPTY {
             }
             TerminalEvent::Input(bytes) => {
                 if let Some(id) = self.pane_id_of(emitter) {
-                    self.broadcast_input(id, bytes, cx);
+                    self.broadcast_input(id, cx, |t| t.write_raw(bytes.clone()));
+                }
+            }
+            TerminalEvent::Key { keystroke, kind } => {
+                if let Some(id) = self.pane_id_of(emitter) {
+                    self.broadcast_input(id, cx, |t| t.write_key(keystroke, *kind));
                 }
             }
             TerminalEvent::Notice(message) => {
