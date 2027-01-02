@@ -13,10 +13,12 @@ use gpui::{
     RenderImage, ShapedLine, SharedString, StrikethroughStyle, Style, TextAlign, TextRun,
     UnderlineStyle, Window, fill, point, px, quad, relative, size,
 };
+use unicode_width::UnicodeWidthChar;
 
 use super::TerminalPane;
 use super::colors::{blend, resolve};
 use super::images;
+use super::input::{TerminalInputHandler, columns as columns_of, stop_composing};
 use super::placeholder::{self, ImageCell};
 use super::session::TermSize;
 use crate::config::Theme;
@@ -64,6 +66,14 @@ struct CursorLayout {
     glyph: Option<ShapedLine>,
 }
 
+/// Text being composed, drawn over the cells from the cursor on.
+struct PreeditLayout {
+    origin: Point<Pixels>,
+    /// What's under it, covered up, then the part being converted.
+    quads: Vec<PaintQuad>,
+    line: Option<ShapedLine>,
+}
+
 pub struct GridLayout {
     origin: Point<Pixels>,
     cell_height: f32,
@@ -71,6 +81,7 @@ pub struct GridLayout {
     images: Vec<ImagePaint>,
     selection_quads: Vec<PaintQuad>,
     lines: Vec<(usize, ShapedLine)>,
+    preedit: Option<PreeditLayout>,
     cursor: Option<CursorLayout>,
 }
 
@@ -134,6 +145,17 @@ impl Element for TerminalElement {
         window: &mut Window,
         cx: &mut App,
     ) {
+        let pane = self.pane.read(cx);
+        let focus = pane.focus_handle.clone();
+        // Left over from the pane or field that had the focus before, or from
+        // before search opened.
+        if pane.marked.is_none() && focus.is_focused(window) && window.is_window_active() {
+            stop_composing();
+        }
+        if pane.takes_text() {
+            let pane = self.pane.clone();
+            window.handle_input(&focus, TerminalInputHandler { pane }, cx);
+        }
         // The pane's own mouse handlers stop at its edges. A drag doesn't,
         // whether it's our selection or a program's: outside them it
         // scrolls the view, and ends on release.
@@ -187,6 +209,22 @@ impl Element for TerminalElement {
             );
             line.paint(origin, line_height, TextAlign::Left, None, window, cx)
                 .ok();
+        }
+        if let Some(preedit) = &mut layout.preedit {
+            for q in preedit.quads.drain(..) {
+                window.paint_quad(q);
+            }
+            if let Some(line) = &preedit.line {
+                line.paint(
+                    preedit.origin,
+                    line_height,
+                    TextAlign::Left,
+                    None,
+                    window,
+                    cx,
+                )
+                .ok();
+            }
         }
         if let Some(cursor) = &layout.cursor {
             match cursor.shape {
@@ -352,6 +390,7 @@ fn layout_grid(
         images: Vec::new(),
         selection_quads: Vec::new(),
         lines: Vec::with_capacity(screen_lines),
+        preedit: None,
         cursor: None,
     };
     let Some(session) = &pane.session else {
@@ -360,6 +399,7 @@ fn layout_grid(
             cell_width,
             cell_height,
             display_offset: 0,
+            cursor: (0, 0),
         });
         return layout;
     };
@@ -416,11 +456,16 @@ fn layout_grid(
         drop(term);
     }
 
+    let cursor_row = cursor.point.line.0 + display_offset as i32;
     pane.last_layout = Some(super::LastLayout {
         bounds,
         cell_width,
         cell_height,
         display_offset,
+        cursor: (
+            cursor_row.clamp(0, screen_lines as i32 - 1) as usize,
+            cursor.point.column.0,
+        ),
     });
 
     // --- Images: one sprite per rectangle of a placement's cells. ---
@@ -616,7 +661,6 @@ fn layout_grid(
     }
 
     // --- Cursor. ---
-    let cursor_row = cursor.point.line.0 + display_offset as i32;
     let cursor_on_screen = cursor_row >= 0 && (cursor_row as usize) < screen_lines;
     let vi_mode = mode.contains(TermMode::VI);
     let cursor_config = &pane.config().cursor;
@@ -703,7 +747,97 @@ fn layout_grid(
         });
     }
 
+    // --- What's being composed, in the cursor's place. ---
+    if !pane.takes_text() {
+        pane.marked = None;
+    }
+    if let Some(marked) = pane.marked.clone()
+        && cursor_on_screen
+    {
+        let width = columns_of(&marked.text);
+        let start = marked.start(cursor.point.column.0, columns);
+        let origin = point(
+            origin.x + px(start as f32 * cell_width),
+            origin.y + px(cursor_row as f32 * cell_height),
+        );
+        let quad = |cols: std::ops::Range<usize>, color| {
+            let (start, end) = (cols.start, cols.end);
+            cell_run_quad(origin, origin.y, start, end, cell_width, cell_height, color)
+        };
+        let selected = columns_of(&marked.text[..marked.selected.start])
+            ..columns_of(&marked.text[..marked.selected.end]);
+        let mut quads = vec![quad(0..width, theme.background)];
+        // The caret, or the part being converted: an input method has one
+        // or the other.
+        let converting = (!selected.is_empty()).then(|| {
+            quads.push(quad(selected.clone(), theme.selection_bg));
+            let at = |col| GridPoint::new(0.into(), alacritty_terminal::index::Column(col));
+            SelectionRange::new(at(selected.start), at(selected.end - 1), false)
+        });
+        layout.cursor = converting.is_none().then(|| CursorLayout {
+            bounds: Bounds {
+                origin: origin + point(px(selected.end as f32 * cell_width), px(0.0)),
+                size: size(px(cell_width), px(cell_height)),
+            },
+            shape: CursorShape::Beam,
+            color: theme.cursor,
+            thickness: px((pane.config().cursor.thickness * cell_width)
+                .max(1.0)
+                .round()),
+            glyph: None,
+        });
+        let line = shape_row(
+            pane,
+            &preedit_cells(&marked.text),
+            &theme,
+            font_size,
+            cell_width,
+            &text_system,
+            converting.as_ref(),
+            0.into(),
+        );
+        layout.preedit = Some(PreeditLayout {
+            origin,
+            quads,
+            line,
+        });
+    }
+
     layout
+}
+
+/// Composed text as the cells it would be if it were typed, underlined. The
+/// same rules as the emulator's: a wide character has a spacer after it, and
+/// a combining mark goes on the character before.
+fn preedit_cells(text: &str) -> Vec<CellSnap> {
+    let mut cells: Vec<CellSnap> = Vec::new();
+    for c in text.chars() {
+        let mut push = |c, flags| {
+            cells.push(CellSnap {
+                c,
+                zerowidth: None,
+                fg: AnsiColor::Named(NamedColor::Foreground),
+                bg: AnsiColor::Named(NamedColor::Background),
+                flags: flags | Flags::UNDERLINE,
+                image: None,
+            })
+        };
+        match c.width() {
+            Some(2) => {
+                push(c, Flags::WIDE_CHAR);
+                push(' ', Flags::WIDE_CHAR_SPACER);
+            }
+            Some(1) => push(c, Flags::empty()),
+            Some(0) => {
+                let spacer = |cell: &CellSnap| cell.flags.contains(Flags::WIDE_CHAR_SPACER);
+                if let Some(base) = cells.iter_mut().rfind(|cell| !spacer(cell)) {
+                    base.zerowidth.get_or_insert_default().push(c);
+                }
+            }
+            _ => {}
+        }
+    }
+    cells
 }
 
 /// Gather the image cells on screen into rectangles: along each row while
@@ -1115,6 +1249,19 @@ mod tests {
         let mut scrolled = screen(&["x", " 012 ", " 012 "], 0);
         scrolled.remove(0);
         assert_eq!(image_runs(&scrolled), vec![run((1, 0), 0, 1, 3, 2)]);
+    }
+
+    #[test]
+    fn composed_text_is_laid_out_as_the_grid_would() {
+        let cells = preedit_cells("e\u{301}に\u{3099}\n");
+        let chars: Vec<char> = cells.iter().map(|cell| cell.c).collect();
+        assert_eq!(chars, ['e', 'に', ' ']);
+        assert_eq!(cells[0].zerowidth.as_deref(), Some(&['\u{301}'][..]));
+        // On the wide character, not on the spacer that follows it.
+        assert_eq!(cells[1].zerowidth.as_deref(), Some(&['\u{3099}'][..]));
+        assert!(cells[1].flags.contains(Flags::WIDE_CHAR | Flags::UNDERLINE));
+        assert!(cells[2].flags.contains(Flags::WIDE_CHAR_SPACER));
+        assert_eq!(columns_of("e\u{301}に\u{3099}\n"), cells.len());
     }
 
     #[test]

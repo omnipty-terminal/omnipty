@@ -11,8 +11,8 @@ use gpui::prelude::FluentBuilder;
 use gpui::{
     Bounds, ClipboardItem, Context, Div, FocusHandle, InteractiveElement, IntoElement,
     KeyDownEvent, MouseButton, MouseExitEvent, ParentElement, Pixels, Render, ScrollHandle,
-    SharedString, StatefulInteractiveElement, Styled, Subscription, Task, UniformListScrollHandle,
-    Window, canvas, div, point, px,
+    SharedString, StatefulInteractiveElement, Styled, StyledText, Subscription, Task,
+    UniformListScrollHandle, Window, canvas, div, point, px,
 };
 use toml_edit::DocumentMut;
 
@@ -28,6 +28,7 @@ use crate::keymap::registry::{self, ActionMeta};
 use crate::keymap::resolve::pretty_keys;
 use crate::line_edit::{self, LineEdit};
 use crate::terminal::colors::blend;
+use crate::terminal::input::is_dead_key;
 
 /// A pause in typing this long saves what's been typed.
 const TYPING_PAUSE: Duration = Duration::from_millis(500);
@@ -131,7 +132,7 @@ pub struct SettingsView {
 
     section: Section,
     search: LineEdit,
-    focus: FocusHandle,
+    pub(super) focus: FocusHandle,
     pub(super) active: Option<Field>,
     /// The text of the active row, if it's one that's typed.
     pub(super) edit: Option<Edit>,
@@ -459,7 +460,7 @@ impl SettingsView {
         self.menu.as_mut().map(|m| &mut m.query)
     }
 
-    fn line_changed(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn line_changed(&mut self, cx: &mut Context<Self>) {
         cx.notify();
         if self.menu.is_some() {
             return self.filter_menu();
@@ -493,6 +494,12 @@ impl SettingsView {
             self.leave(cx);
             self.active = Some(Field::Search);
         }
+    }
+
+    /// Text that didn't come as keys may be the first there is to search for.
+    fn search_changed(&mut self, cx: &mut Context<Self>) {
+        self.enter_search(cx);
+        self.line_changed(cx);
     }
 
     /// Move the keyboard to the next or previous row on screen.
@@ -559,6 +566,7 @@ impl SettingsView {
             "left" | "right" if row.is_some() && self.menu.is_none() && !typing => {
                 self.step(row.unwrap(), ks.key == "right", cx)
             }
+            _ if is_dead_key(event) => return,
             _ => {
                 // Letters typed at nothing in particular are a search.
                 let plain = !m.platform && !m.control && !m.function;
@@ -937,7 +945,11 @@ impl SettingsView {
     }
 
     fn render_header(&self, theme: &Theme, cx: &Context<Self>) -> Div {
-        let searching = self.active == Some(Field::Search);
+        // Letters typed at nothing are a search, and so are composed ones.
+        // ponytail: not with a row highlighted, where an input method would
+        // take the space that presses it. The first letter is lost to it there.
+        let idle = self.active.is_none();
+        let searching = self.active == Some(Field::Search) || (idle && self.search.composing());
         let text: SharedString = if self.search.text.is_empty() {
             "Search settings".into()
         } else {
@@ -962,13 +974,31 @@ impl SettingsView {
             .on_click(cx.listener(|this, _, _, cx| this.enter_search(cx)))
             .child(div().text_color(dim(theme)).child("⌕"))
             .child(if searching {
-                line_edit::render(&self.search, "Search settings", theme, cx, |this| {
-                    Some(&mut this.search)
-                })
+                line_edit::render(
+                    &self.search,
+                    "Search settings",
+                    theme,
+                    cx,
+                    &self.focus,
+                    |this| Some(&mut this.search),
+                    Self::search_changed,
+                )
             } else {
+                let text = StyledText::new(text);
+                let layout = text.layout().clone();
                 div()
                     .when(self.search.text.is_empty(), |d| d.text_color(dim(theme)))
                     .child(text)
+                    .when(idle, |d| {
+                        d.child(line_edit::listen(
+                            &self.search,
+                            layout,
+                            cx,
+                            &self.focus,
+                            |this| Some(&mut this.search),
+                            Self::search_changed,
+                        ))
+                    })
             });
         div()
             .flex_none()
@@ -1314,6 +1344,23 @@ mod tests {
         assert_eq!(file(), "[font]\nsize = 40\n");
         cx.simulate_keystrokes("escape");
         assert_eq!(file(), "[font]\nsize = 14\n");
+    }
+
+    #[gpui::test]
+    fn composed_text_opens_the_search(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = open(cx, "compose", "");
+        // Not a key the window takes, so GPUI gives its text to the field.
+        let commit = gpui::Keystroke {
+            modifiers: gpui::Modifiers::command(),
+            key: "f20".into(),
+            key_char: Some("日".into()),
+        };
+        cx.update(|window, cx| window.dispatch_keystroke(commit, cx));
+        cx.run_until_parked();
+        view.read_with(cx, |this, _| {
+            assert_eq!(this.search.text, "日");
+            assert!(this.active == Some(Field::Search));
+        });
     }
 
     #[gpui::test]

@@ -20,6 +20,14 @@ write for users: what changed and why it matters, not which files moved.
   Option still types characters like `å` unless you set `option_as_meta`, so
   set that to use `alt` chords. `kitty_keyboard = false` under `[shell]` turns
   the protocol off.
+- **Type in Chinese, Japanese, Korean, and any other language that needs an
+  input method.** What you're composing shows underlined at the cursor, with
+  the list of candidates beside it, and reaches the shell once you accept it.
+  It works in the terminal and in every text field: the command palette, the
+  file finder, renames, startup commands, the tree's filter, and Settings. The
+  bar that searches the scrollback is the exception for now. On Linux this
+  needs Wayland; under X11, OmniPTY still stays clear of input methods, because
+  one could crash it. On macOS, the emoji picker and dictation work now too.
 
 ### Changed
 
@@ -27,6 +35,18 @@ write for users: what changed and why it matters, not which files moved.
   `catppuccin-mocha`. New config files start with it. An existing one keeps the
   theme it names; only a config with no `preset` changes. To keep the old look
   there, set `preset = "catppuccin-mocha"` under `[colors]`.
+
+### Fixed
+
+- **Accents typed in two strokes on macOS.** Option-e then `e` gives `é`, and
+  the `´`, `^`, and `~` keys on German, French, US International, and other
+  layouts wait for the letter they go on. They used to type the accent by
+  itself, then the plain letter. With `option_as_meta` on, Option-e is still
+  Meta.
+- **Dead keys and compose sequences on Linux no longer leave a stray character
+  in the terminal.** On a US International layout, `'` then `e` typed `'é`.
+  It's `é` now, and the accent shows at the cursor while it waits for its
+  letter.
 
 ## [0.10.4] - 2026-12-28
 

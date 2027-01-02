@@ -5,13 +5,15 @@ use std::ops::Range;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    Bounds, Context, Div, HighlightStyle, InteractiveElement, Keystroke, MouseButton,
-    MouseDownEvent, MouseMoveEvent, ParentElement, Pixels, Point, SharedString, Styled, StyledText,
-    TextLayout, canvas, div, fill, px, size,
+    App, Bounds, Context, Div, Entity, FocusHandle, HighlightStyle, InputHandler,
+    InteractiveElement, IntoElement, Keystroke, MouseButton, MouseDownEvent, MouseMoveEvent,
+    ParentElement, Pixels, Point, SharedString, Styled, StyledText, TextLayout, UTF16Selection,
+    UnderlineStyle, Window, canvas, div, fill, px, size,
 };
 
 use crate::config::Theme;
 use crate::terminal::colors::blend;
+use crate::terminal::input::{Marked, byte_at, marked_range, note_composing, utf16_len};
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct LineEdit {
@@ -21,6 +23,10 @@ pub struct LineEdit {
     /// The other end of the selection, in chars. Nothing is selected when
     /// it's `None` or where the cursor is.
     anchor: Option<usize>,
+    /// What an input method or a dead key is composing. It's drawn in place
+    /// of the selection, or at the cursor, and is no part of `text` until
+    /// it's committed: nobody filters by, or saves, half a word.
+    marked: Option<Marked>,
 }
 
 impl LineEdit {
@@ -30,7 +36,7 @@ impl LineEdit {
         Self {
             text,
             cursor,
-            anchor: None,
+            ..Self::default()
         }
     }
 
@@ -39,8 +45,7 @@ impl LineEdit {
     pub fn at_start(text: String) -> Self {
         Self {
             text,
-            cursor: 0,
-            anchor: None,
+            ..Self::default()
         }
     }
 
@@ -128,9 +133,63 @@ impl LineEdit {
             .count();
     }
 
+    pub fn composing(&self) -> bool {
+        self.marked.is_some()
+    }
+
+    /// The text as it's drawn, with what's being composed in its place, and
+    /// where in it that is. To an input method this is the whole document.
+    fn shown(&self) -> (String, Option<Range<usize>>) {
+        let mut text = self.text.clone();
+        let Some(marked) = &self.marked else {
+            return (text, None);
+        };
+        let at = self.byte(self.cursor);
+        let over = self.selection().unwrap_or(at..at);
+        let start = over.start;
+        text.replace_range(over, &marked.text);
+        (text, Some(start..start + marked.text.len()))
+    }
+
+    /// Select a range an input method gave, in UTF-16 units.
+    fn select(&mut self, range: Range<usize>) {
+        let chars = |at| self.text[..byte_at(&self.text, at)].chars().count();
+        (self.anchor, self.cursor) = (Some(chars(range.start)), chars(range.end));
+    }
+
+    /// Show `text` as being composed, over `range` if there is one. None ends
+    /// it, and leaves the field as it was.
+    fn mark(&mut self, range: Option<Range<usize>>, text: &str, selected: Option<Range<usize>>) {
+        if let Some(range) = range.filter(|_| self.marked.is_none()) {
+            self.select(range);
+        }
+        self.marked = Marked::new(text, selected);
+    }
+
+    /// Put `text` in place of what was being composed, or else of `range`.
+    fn commit(&mut self, range: Option<Range<usize>>, text: &str) {
+        let composed = self.marked.take().is_some();
+        match range.filter(|_| !composed) {
+            Some(range) => self.select(range),
+            // Called off: whatever was selected is still there.
+            None if text.is_empty() => return,
+            None => {}
+        }
+        self.insert(text);
+    }
+
     /// Apply an editing key. Returns whether it was one; anything else
     /// (enter, escape) is the caller's.
     pub fn handle(&mut self, ks: &Keystroke) -> bool {
+        let handled = self.edit(ks);
+        if handled {
+            // Linux composes dead keys itself, and the `é` comes as a key.
+            self.marked = None;
+        }
+        handled
+    }
+
+    fn edit(&mut self, ks: &Keystroke) -> bool {
         let m = ks.modifiers;
         let len = self.text.chars().count();
         // Word-wise: option on macOS, control everywhere else.
@@ -201,35 +260,239 @@ fn index_at(layout: &TextLayout, position: Point<Pixels>) -> usize {
     }
 }
 
+/// The platform's way to put text in a field: what an input method or a dead
+/// key composed, or the emoji picker's pick. Typed keys don't come this way,
+/// `LineEdit::handle` takes them.
+struct FieldInput<V> {
+    view: Entity<V>,
+    get: fn(&mut V) -> Option<&mut LineEdit>,
+    changed: fn(&mut V, &mut Context<V>),
+    /// The field as last drawn, to list candidates beside.
+    layout: TextLayout,
+}
+
+impl<V: 'static> FieldInput<V> {
+    fn read<R>(&self, cx: &mut App, read: impl FnOnce(&LineEdit) -> R) -> Option<R> {
+        self.view
+            .update(cx, |view, _| (self.get)(view).map(|edit| read(edit)))
+    }
+
+    /// Apply `edit`, and let the view know if that changed the text.
+    fn edit(&self, cx: &mut App, edit: impl FnOnce(&mut LineEdit)) {
+        self.view.update(cx, |view, cx| {
+            let Some(line) = (self.get)(view) else { return };
+            let before = line.text.clone();
+            edit(line);
+            if line.text != before {
+                (self.changed)(view, cx);
+            }
+            cx.notify();
+        });
+    }
+}
+
+impl<V: 'static> InputHandler for FieldInput<V> {
+    fn selected_text_range(
+        &mut self,
+        _ignore_disabled_input: bool,
+        _: &mut Window,
+        cx: &mut App,
+    ) -> Option<UTF16Selection> {
+        self.read(cx, |edit| {
+            let (text, marked) = edit.shown();
+            let at = edit.byte(edit.cursor);
+            let range = match (marked, &edit.marked) {
+                (Some(at), Some(marked)) => {
+                    at.start + marked.selected.start..at.start + marked.selected.end
+                }
+                _ => edit.selection().unwrap_or(at..at),
+            };
+            UTF16Selection {
+                reversed: edit.marked.is_none() && at == range.start && !range.is_empty(),
+                range: utf16_len(&text[..range.start])..utf16_len(&text[..range.end]),
+            }
+        })
+    }
+
+    fn marked_text_range(&mut self, window: &mut Window, cx: &mut App) -> Option<Range<usize>> {
+        let marked = self.read(cx, |edit| {
+            let (text, marked) = edit.shown();
+            marked.map(|at| utf16_len(&text[..at.start])..utf16_len(&text[..at.end]))
+        });
+        marked_range(marked.flatten(), window)
+    }
+
+    fn text_for_range(
+        &mut self,
+        range: Range<usize>,
+        adjusted: &mut Option<Range<usize>>,
+        _: &mut Window,
+        cx: &mut App,
+    ) -> Option<String> {
+        self.read(cx, |edit| {
+            let (text, _) = edit.shown();
+            let (start, end) = (byte_at(&text, range.start), byte_at(&text, range.end));
+            *adjusted = Some(utf16_len(&text[..start])..utf16_len(&text[..end]));
+            text[start..end].to_owned()
+        })
+    }
+
+    fn replace_text_in_range(
+        &mut self,
+        range: Option<Range<usize>>,
+        text: &str,
+        _: &mut Window,
+        cx: &mut App,
+    ) {
+        note_composing("");
+        self.edit(cx, |edit| edit.commit(range, text));
+    }
+
+    fn replace_and_mark_text_in_range(
+        &mut self,
+        range: Option<Range<usize>>,
+        text: &str,
+        selected: Option<Range<usize>>,
+        _: &mut Window,
+        cx: &mut App,
+    ) {
+        note_composing(text);
+        self.edit(cx, |edit| edit.mark(range, text, selected));
+    }
+
+    /// A click ends a composition this way. The text stays, as it does in any
+    /// other app's fields.
+    fn unmark_text(&mut self, _: &mut Window, cx: &mut App) {
+        note_composing("");
+        self.edit(cx, |edit| {
+            if let Some(marked) = edit.marked.take() {
+                edit.insert(&marked.text);
+            }
+        });
+    }
+
+    fn bounds_for_range(
+        &mut self,
+        range: Range<usize>,
+        _: &mut Window,
+        cx: &mut App,
+    ) -> Option<Bounds<Pixels>> {
+        let at = self.read(cx, |edit| byte_at(&edit.shown().0, range.start))?;
+        // Text just composed hasn't been drawn yet.
+        let origin = self.layout.position_for_index(at.min(self.layout.len()))?;
+        Some(Bounds::new(
+            origin,
+            size(px(1.5), self.layout.line_height()),
+        ))
+    }
+
+    fn character_index_for_point(
+        &mut self,
+        _: Point<Pixels>,
+        _: &mut Window,
+        _: &mut App,
+    ) -> Option<usize> {
+        None
+    }
+
+    /// Asked only while an input method is selected, which then gets the keys
+    /// first: a field is always for typing in.
+    fn prefers_ime_for_printable_keys(&mut self, _: &mut Window, _: &mut App) -> bool {
+        true
+    }
+}
+
+/// Draws nothing, and gives a field the text the platform has for it while
+/// `focus` is focused. `render` has one; on its own, it's for a field that
+/// opens when typed in. `layout` is the text candidates are listed beside.
+pub fn listen<V: 'static>(
+    edit: &LineEdit,
+    layout: TextLayout,
+    cx: &Context<V>,
+    focus: &FocusHandle,
+    get: fn(&mut V) -> Option<&mut LineEdit>,
+    changed: fn(&mut V, &mut Context<V>),
+) -> impl IntoElement {
+    let (focus, composing) = (focus.clone(), edit.composing());
+    let input = FieldInput {
+        view: cx.entity(),
+        get,
+        changed,
+        layout,
+    };
+    canvas(
+        |_, _, _| (),
+        move |_, _, window, cx| {
+            if focus.is_focused(window) {
+                window.handle_input(&focus, input, cx);
+            } else if composing {
+                // The rest of it went wherever the focus did.
+                cx.defer(move |cx| input.edit(cx, |edit| edit.marked = None));
+            }
+        },
+    )
+    .absolute()
+    .size_0()
+}
+
 /// Draw `edit` — its text, wrapped when it's longer than the field, its
 /// selection, and a thin caret (a glyph would take a whole monospace cell) —
 /// or a dimmed placeholder. Clicking moves the cursor and dragging selects,
-/// in whichever field `get` finds on the view.
+/// in whichever field `get` finds on the view. While `focus` is focused, text
+/// from an input method goes there too; `changed` hears of it.
 pub fn render<V: 'static>(
     edit: &LineEdit,
     placeholder: &'static str,
     theme: &Theme,
     cx: &Context<V>,
+    focus: &FocusHandle,
     get: fn(&mut V) -> Option<&mut LineEdit>,
+    changed: fn(&mut V, &mut Context<V>),
 ) -> Div {
-    let empty = edit.text.is_empty();
+    let (shown, marked) = edit.shown();
+    let empty = shown.is_empty();
     let text: SharedString = match (empty, placeholder) {
-        (false, _) => edit.text.clone().into(),
+        (false, _) => shown.into(),
         // Still a line to lay out, so the caret has somewhere to be.
         (true, "") => " ".into(),
         (true, _) => placeholder.into(),
     };
     let mut styled = StyledText::new(text);
-    if let Some(range) = edit.selection() {
-        let highlight = HighlightStyle {
-            background_color: Some(theme.selection_bg),
-            color: theme.selection_fg,
+    let selection = HighlightStyle {
+        background_color: Some(theme.selection_bg),
+        color: theme.selection_fg,
+        ..Default::default()
+    };
+    let mut caret_at = edit.byte(edit.cursor);
+    if let (Some(at), Some(marked)) = (marked, &edit.marked) {
+        // Underlined, with the part being converted selected.
+        let underline = HighlightStyle {
+            underline: Some(UnderlineStyle {
+                thickness: px(1.0),
+                ..Default::default()
+            }),
             ..Default::default()
         };
-        styled = styled.with_highlights([(range, highlight)]);
+        let converting = HighlightStyle {
+            underline: underline.underline,
+            ..selection
+        };
+        let (from, to) = (
+            at.start + marked.selected.start,
+            at.start + marked.selected.end,
+        );
+        caret_at = to;
+        let parts = [
+            (at.start..from, underline),
+            (from..to, converting),
+            (to..at.end, underline),
+        ];
+        styled = styled.with_highlights(parts.into_iter().filter(|(part, _)| !part.is_empty()));
+    } else if let Some(range) = edit.selection() {
+        styled = styled.with_highlights([(range, selection)]);
     }
     let layout = styled.layout().clone();
-    let caret_at = edit.byte(edit.cursor);
+    let input = listen(edit, layout.clone(), cx, focus, get, changed);
     // Painted over the text rather than laid out in it, so the letters
     // don't shift as the caret passes.
     let caret = canvas(|_, _, _| (), {
@@ -274,6 +537,7 @@ pub fn render<V: 'static>(
         }))
         .child(div().when(empty, |d| d.text_color(dim)).child(styled))
         .child(caret)
+        .child(input)
 }
 
 #[cfg(test)]
@@ -348,5 +612,99 @@ mod tests {
         e.select_all();
         e.insert("a\nb");
         assert_eq!(e.split(), ("a b", ""));
+    }
+
+    #[test]
+    fn composed_text_joins_the_field_only_when_committed() {
+        let mut e = LineEdit::new("ab".into());
+        e.handle(&key("left"));
+        e.mark(None, "に", Some(1..1));
+        e.mark(None, "にほ", Some(0..2));
+        assert_eq!(e.text, "ab");
+        assert_eq!(e.shown(), ("aにほb".into(), Some(1..7)));
+        e.commit(None, "日本");
+        assert_eq!((e.split(), &e.marked), (("a日本", "b"), &None));
+
+        // Over a selection: it's replaced, or still there if called off.
+        e.select_all();
+        e.mark(None, "か", None);
+        assert_eq!(e.shown(), ("か".into(), Some(0..3)));
+        e.commit(Some(0..1), "");
+        assert_eq!(e.selected_text(), Some("a日本b"));
+        e.mark(None, "か", None);
+        e.commit(None, "蚊");
+        assert_eq!(e.text, "蚊");
+
+        // Linux: `´` is shown, then `é` arrives as a key.
+        e.mark(None, "´", None);
+        e.handle(&key("x"));
+        assert_eq!(e.shown(), ("蚊x".into(), None));
+
+        // A range with nothing composed: the accent menu's `e` to `é`.
+        let mut e = LineEdit::new("😀e".into());
+        e.commit(Some(2..3), "é");
+        assert_eq!(e.split(), ("😀é", ""));
+    }
+
+    struct Named {
+        edit: LineEdit,
+        focus: FocusHandle,
+        changes: usize,
+    }
+
+    impl Named {
+        fn changed(&mut self, _: &mut Context<Self>) {
+            self.changes += 1;
+        }
+    }
+
+    impl gpui::Render for Named {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let theme = Theme::resolve(&crate::config::Config::default().colors, true);
+            div().size_full().track_focus(&self.focus).child(render(
+                &self.edit,
+                "name",
+                &theme,
+                cx,
+                &self.focus,
+                |view| Some(&mut view.edit),
+                Self::changed,
+            ))
+        }
+    }
+
+    /// Through GPUI: a key nobody handles goes to whatever field it finds.
+    #[gpui::test]
+    fn a_focused_field_takes_text_from_the_platform(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| Named {
+            edit: LineEdit::default(),
+            focus: cx.focus_handle(),
+            changes: 0,
+        });
+        cx.simulate_keystrokes("a");
+        let text =
+            |cx: &mut gpui::VisualTestContext| view.read_with(cx, |v, _| v.edit.text.clone());
+        assert_eq!(text(cx), "", "not focused");
+        cx.update(|window, cx| window.focus(&view.read(cx).focus.clone(), cx));
+        cx.simulate_keystrokes("a");
+        assert_eq!(text(cx), "a");
+        assert_eq!(view.read_with(cx, |v, _| v.changes), 1);
+
+        // Composing isn't a change to the text, whatever it does to what's
+        // drawn: this is where it would panic on a bad range.
+        for (marked, selected) in [("に", 1..1), ("にほん", 1..3), ("", 0..0), ("か", 0..1)] {
+            view.update(cx, |v, cx| {
+                v.edit.mark(None, marked, Some(selected));
+                cx.notify();
+            });
+            cx.run_until_parked();
+        }
+        assert_eq!(view.read_with(cx, |v, _| v.changes), 1);
+
+        // Left half composed, it isn't there on coming back.
+        cx.update(|window, cx| window.blur(cx));
+        cx.run_until_parked();
+        let left = view.read_with(cx, |v, _| (v.edit.composing(), v.edit.text.clone()));
+        assert_eq!(left, (false, "a".into()));
     }
 }

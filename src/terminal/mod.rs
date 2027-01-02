@@ -5,6 +5,7 @@ pub mod element;
 pub mod event_loop;
 pub mod graphics;
 pub mod images;
+pub mod input;
 pub mod keys;
 pub mod kitty_keys;
 pub mod osc;
@@ -50,6 +51,7 @@ pub use commands::{Command, CommandLog};
 use element::TerminalElement;
 use graphics::GraphicsEvent;
 use images::ImageStore;
+use input::Marked;
 use kitty_keys::{Held, KeyKind};
 pub use osc::{Marker, MarkerKind};
 use placeholder::{PLACEHOLDER, strip_placeholders};
@@ -311,6 +313,8 @@ pub struct LastLayout {
     pub cell_width: f32,
     pub cell_height: f32,
     pub display_offset: usize,
+    /// The cursor's row and column on screen, for what's composed there.
+    pub cursor: (usize, usize),
 }
 
 pub struct TerminalPane {
@@ -388,8 +392,10 @@ pub struct TerminalPane {
     /// Keys whose press went to the shell, so only those have their release
     /// reported: never the tail of an app binding.
     held: Held,
-    /// Forgets `held` when the pane or its window stops getting keys: the
-    /// releases go elsewhere.
+    /// What an input method or a dead key is composing at the cursor.
+    marked: Option<Marked>,
+    /// Forgets `held` and `marked` when the pane or its window stops getting
+    /// keys: the releases, and the rest of the text, go elsewhere.
     _key_focus: Subscription,
     /// What's running on the PTY, refreshed on output.
     pub foreground: Option<ForegroundProcess>,
@@ -576,8 +582,17 @@ impl TerminalPane {
             hover_url: None,
             broadcast: false,
             held: Held::default(),
-            _key_focus: cx.on_blur(&focus_handle, window, |pane, _, _| {
+            marked: None,
+            _key_focus: cx.on_blur(&focus_handle, window, |pane, window, cx| {
                 pane.held = Held::default();
+                if pane.marked.take().is_some() {
+                    // Another window's input context isn't ours to end: this
+                    // one's is, at the next key it gets.
+                    if window.is_window_active() {
+                        input::stop_composing();
+                    }
+                    cx.notify();
+                }
             }),
             foreground: None,
             last_foreground_poll: Instant::now(),
@@ -2199,6 +2214,12 @@ impl TerminalPane {
             return;
         }
         let Some(session) = &self.session else { return };
+        // With no `key_char` it's composing already, whatever we'd rather.
+        if input::is_dead_key(event)
+            && (event.keystroke.key_char.is_none() || self.composes(event.keystroke.modifiers.alt))
+        {
+            return;
+        }
         let mode = *session.term.lock().mode();
         let option_as_meta = self.config.shell.option_as_meta;
         let key = &event.keystroke.key;
@@ -2215,6 +2236,11 @@ impl TerminalPane {
                 });
             }
             session.write_input(bytes);
+            // Linux composes dead keys itself, and the `é` comes as a key. A
+            // chord types nothing, and may leave a composition going.
+            if event.keystroke.key_char.is_some() {
+                self.marked = None;
+            }
             if self.held.press(key) {
                 self.release_key(&event.keystroke, cx);
             }
@@ -2243,6 +2269,9 @@ impl TerminalPane {
             self.blink_show = true;
             cx.stop_propagation();
             cx.notify();
+        } else if event.is_held && event.keystroke.key_char.is_some() {
+            // cmd-enter, held: GPUI would type the repeats, as Enter.
+            cx.stop_propagation();
         }
     }
 
@@ -3423,6 +3452,7 @@ mod search_tests {
             cell_width: 8.0,
             cell_height: 20.0,
             display_offset: 0,
+            cursor: (0, 0),
         };
         // A drag that began mid-pane (y 300), with 8px of padding.
         let lines = |y: f32| autoscroll_lines(y, 300.0, &layout, 8.0);

@@ -156,13 +156,12 @@ pub(crate) fn menus() -> Vec<Menu> {
 }
 
 /// Blank `XMODIFIERS`, so GPUI's X11 client doesn't connect to an input
-/// method, and return what puts it back for the programs we launch. OmniPTY
-/// has no input handler for an input method to deliver text to, so what it
-/// commits is lost, and GPUI's XIM client panics on text it can't decode ("å"
-/// arrives as Latin-1). Without it, keys come straight from the keyboard
-/// layout.
-// ponytail: drop this once OmniPTY has an input handler (real IME support)
-// and the XIM client can decode more than UTF-8.
+/// method, and return what puts it back for the programs we launch. GPUI's XIM
+/// client panics on text it can't decode ("å" arrives as Latin-1). Without it,
+/// keys come straight from the keyboard layout, its dead keys and compose
+/// sequences included. Wayland has its own protocol, and isn't affected.
+// ponytail: this leaves X11 without input methods. Drop it once the XIM client
+// can decode more than UTF-8: the input handlers are ready for it.
 fn hide_xim() -> impl FnOnce() {
     const VAR: &str = "XMODIFIERS";
     let value = std::env::var_os(VAR);

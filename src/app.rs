@@ -32,6 +32,7 @@ use crate::settings::write::{self, SettingValue};
 use crate::startup::{OnExit, StartupCommand};
 use crate::terminal::colors::{blend, translucent};
 use crate::terminal::commands::format_duration;
+use crate::terminal::input::is_dead_key;
 use crate::terminal::{LastLayout, TerminalEvent, TerminalPane};
 use crate::tree::{FileTree, TreeEvent, TreePrompt};
 use crate::workspaces::{SavedPane, SavedTab, SavedWorkspace};
@@ -3501,7 +3502,15 @@ impl OmniPTY {
         placeholder: &'static str,
         cx: &Context<Self>,
     ) -> gpui::Div {
-        line_edit::render(edit, placeholder, &self.theme, cx, Self::overlay_query_mut)
+        line_edit::render(
+            edit,
+            placeholder,
+            &self.theme,
+            cx,
+            &self.picker_focus,
+            Self::overlay_query_mut,
+            Self::overlay_query_changed,
+        )
     }
 
     fn render_prompt_body(&self, p: &PromptState, cx: &Context<Self>) -> gpui::Div {
@@ -3877,7 +3886,7 @@ impl OmniPTY {
             if let Some(q) = self.overlay_query_mut() {
                 q.insert("");
             }
-        } else if !self.overlay_query_mut().is_some_and(|q| q.handle(ks)) {
+        } else if is_dead_key(event) || !self.overlay_query_mut().is_some_and(|q| q.handle(ks)) {
             return;
         }
         cx.stop_propagation();

@@ -174,7 +174,15 @@ impl SettingsView {
             .cursor_text()
             .on_click(cx.listener(move |this, _, _, cx| this.enter(row, cx)));
         if let Some(edit) = edit {
-            let line = line_edit::render(&edit.line, placeholder, theme, cx, Self::edit_line);
+            let line = line_edit::render(
+                &edit.line,
+                placeholder,
+                theme,
+                cx,
+                &self.focus,
+                Self::edit_line,
+                Self::line_changed,
+            );
             return frame.child(line).into_any_element();
         }
         let text = match setting.control {
@@ -427,7 +435,9 @@ impl SettingsView {
                     "Type to filter",
                     theme,
                     cx,
+                    &self.focus,
                     Self::menu_line,
+                    Self::line_changed,
                 )))
             })
             .when(menu.shown.is_empty(), |d| {

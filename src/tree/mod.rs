@@ -21,6 +21,7 @@ use crate::git::{self, GitFileStatus};
 use crate::keymap::actions::*;
 use crate::line_edit::{self, LineEdit};
 use crate::terminal::colors::{blend, translucent};
+use crate::terminal::input::is_dead_key;
 use model::{Node, RowKind, VisibleRow, rebuild_visible, remove_subtree};
 use watch::TreeWatcher;
 
@@ -1019,10 +1020,13 @@ impl FileTree {
                 // Backspace on nothing leaves input mode too.
                 "backspace" if self.filter.text.is_empty() => {}
                 _ => {
+                    self.input = Some(input);
+                    if is_dead_key(event) {
+                        return;
+                    }
                     if self.filter.handle(ks) {
                         self.rebuild(cx);
                     }
-                    self.input = Some(input);
                 }
             },
             InputMode::ConfirmDelete { target } => {
@@ -1718,9 +1722,15 @@ impl Render for FileTree {
                         .items_center()
                         .child(label)
                         .when(editing, |d| {
-                            d.child(line_edit::render(&self.filter, "", &theme, cx, |tree| {
-                                Some(&mut tree.filter)
-                            }))
+                            d.child(line_edit::render(
+                                &self.filter,
+                                "",
+                                &theme,
+                                cx,
+                                &self.focus_handle,
+                                |tree| Some(&mut tree.filter),
+                                Self::rebuild,
+                            ))
                         })
                         .child(hint),
                 )
